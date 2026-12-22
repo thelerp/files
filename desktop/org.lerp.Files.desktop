@@ -1,0 +1,15 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Files
+GenericName=File Manager
+Comment=Browse, search, and manage local files
+Exec=lerp-files %u
+TryExec=lerp-files
+Icon=system-file-manager
+Terminal=false
+Categories=System;FileTools;FileManager;
+MimeType=inode/directory;
+Keywords=files;folders;explorer;finder;directory;manager;lerp;
+StartupNotify=true
+StartupWMClass=org.lerp.Files
