@@ -1,13 +1,5 @@
-build-*/
-__pycache__/
+build/
 .cache/
-.direnv/
-.envrc
-.idea/
-.vscode/
-*.swp
-*.swo
+compile_commands.json
+*.user
 *~
-result
-result-*
-/compile_commands.json
