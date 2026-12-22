@@ -1,0 +1,12 @@
+Lerp Files — Upstream Fork Attribution
+======================================
+
+Lerp Files is a fork of Luciole (https://github.com/noctalia-dev/luciole),
+retaining full upstream git history (`upstream/main`) and Luciole's headless
+C++23 filesystem and file-operations engine (`src/model`, `src/fs`,
+`src/operations`, and `assets/translations/en.json`).
+
+Copyright (c) 2026 Luciole Authors
+License: MIT (see root `LICENSE`)
+
+All UI, Wayland, and desktop shell layers belong to LerpKit and Lerp Files.
