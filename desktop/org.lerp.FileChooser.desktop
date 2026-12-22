@@ -1,0 +1,12 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=File Chooser
+GenericName=File Chooser
+Comment=XDG Desktop Portal file picker dialog
+Exec=lerp-chooser
+TryExec=lerp-chooser
+Icon=system-file-manager
+Terminal=false
+NoDisplay=true
+StartupWMClass=org.lerp.FileChooser
