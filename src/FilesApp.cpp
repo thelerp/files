@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <thread>
 #include <utility>
 
 using namespace lerp::kit;
@@ -121,8 +122,11 @@ FilesApp::FilesApp(int argc, char* argv[], bool pluginMode)
   };
   m_engine = std::make_unique<FileEngine>(std::move(engCb));
 
+  m_thumbScheduler.init(this, [this]() { refreshAllViews(); });
+
   // Engine DirectorySession (fast readdir+statx, live GFileMonitor, GVFS remotes, Trash, Recent)
   m_dirSession = std::make_unique<luciole::DirectorySession>();
+  updateCataloguePolicy();
   m_dirSession->setChangedCallback([this]() {
     if (!m_dirSession) return;
     const auto& snap = m_dirSession->snapshot();
@@ -142,33 +146,18 @@ FilesApp::FilesApp(int argc, char* argv[], bool pluginMode)
       return;
     }
 
-    QVector<FileEntry> entries = FileEngine::toFileEntries(snap.entries, m_showHidden);
-    // Pre-fill any cached local folder sizes immediately
-    if (!isVirtualDir(m_currentDir) && !isRemoteDir()) {
-      std::lock_guard<std::mutex> lk(m_async->sizeCacheMu);
-      for (auto& e : entries) {
-        if (e.isDir) {
-          auto it = m_async->folderSizeCache.find(QFile::encodeName(e.path).toStdString());
-          if (it != m_async->folderSizeCache.end()) {
-            e.sizeBytes = it->second;
-            e.sizeText = lerp::files::formatBytes(it->second);
-          }
-        }
-      }
+    if (m_snapTracker.isCatalogueFactUpdate(snap)) {
+      m_snapTracker.metadataLoading = snap.metadataLoading;
+      patchCatalogueFacts(snap);
+      return;
+    }
+    if (m_snapTracker.isMetadataOnlyUpdate(snap)) {
+      m_snapTracker.metadataLoading = snap.metadataLoading;
+      return;
     }
 
-    m_entries = std::move(entries);
-    m_baseEntries = m_entries;
-    applyFilterAndSort();
-    if (!m_pendingSelectPath.isEmpty()) {
-      const QString want = std::exchange(m_pendingSelectPath, {});
-      selectByPath(want, true);
-    }
-    if (snap.status == luciole::DirectoryStatus::Ready && !isVirtualDir(m_currentDir) && !isRemoteDir()) {
-      const std::uint64_t gen = m_async->scanGen.fetch_add(1, std::memory_order_acq_rel) + 1;
-      startFolderSizeWorker(gen);
-      if (m_viewMode == ViewMode::Columns) loadMillerParentAsync();
-    }
+    m_snapTracker.metadataLoading = snap.metadataLoading;
+    scheduleDirectoryProjection(snap);
   });
 
   // Engine NetworkListing (native WS-Discovery + DNS-SD)
@@ -181,6 +170,7 @@ FilesApp::FilesApp(int argc, char* argv[], bool pluginMode)
     for (const auto& de : snap.entries) entries.append(FileEngine::toFileEntry(de));
     m_entries = std::move(entries);
     m_baseEntries = m_entries;
+    rebuildPathIndex();
     applyFilterAndSort();
     if (snap.warning && !snap.warning->message.empty()) {
       m_win->showToast(QString::fromStdString(snap.warning->message), ToastTone::Warning, 3400);
@@ -194,13 +184,15 @@ FilesApp::FilesApp(int argc, char* argv[], bool pluginMode)
     const auto& snap = m_recursiveSearch->snapshot();
     if (snap.status != luciole::DirectoryStatus::Ready && !snap.incrementalResults) return;
     QVector<FileEntry> merged = m_baseEntries;
-    std::set<QString> seen;
+    std::unordered_set<QString> seen;
+    seen.reserve(static_cast<std::size_t>(merged.size()) + snap.entries.size());
     for (const auto& e : merged) seen.insert(e.path);
     const QVector<FileEntry> hits = FileEngine::toFileEntries(snap.entries, m_showHidden);
     for (const auto& h : hits) {
       if (seen.insert(h.path).second) merged.append(h);
     }
     m_entries = std::move(merged);
+    rebuildPathIndex();
     applyFilterAndSort();
   });
 
@@ -293,13 +285,16 @@ FilesApp::~FilesApp() {
     m_dirSession->cancel();
   }
   if (m_engine) m_engine->shutdown();
+  m_thumbScheduler.reset();
   m_disp->shutdown();
-  ThumbnailPool::instance().cancelFor(this);
   m_async->scanGen.fetch_add(1, std::memory_order_release);
+  m_async->folderSizeGen.fetch_add(1, std::memory_order_release);
+  m_async->projectionGen.fetch_add(1, std::memory_order_release);
   m_async->splitScanGen.fetch_add(1, std::memory_order_release);
   m_async->previewGen.fetch_add(1, std::memory_order_release);
   m_async->drivesGen.fetch_add(1, std::memory_order_release);
   m_async->searchGen.fetch_add(1, std::memory_order_release);
+  m_async->freeSpaceGen.fetch_add(1, std::memory_order_release);
   if (!m_pluginMode) {
     delete m_win;
     m_win = nullptr;
@@ -1028,24 +1023,42 @@ bool FilesApp::isTrashDir() const {
 
 void FilesApp::updateFreeSpaceBar() {
   if (!m_freeSpaceBox || !m_freeSpaceLbl || !m_freeSpaceBar) return;
+  const std::uint64_t fsGen = m_async->freeSpaceGen.fetch_add(1, std::memory_order_acq_rel) + 1;
   if (m_currentDir.isEmpty() || isVirtualDir(m_currentDir) || isRemoteDir() ||
       m_currentDir.contains(QLatin1String("/gvfs/"))) {
     m_freeSpaceBox->setVisibleInLayout(false);
     return;
   }
-  struct statvfs st {};
-  if (::statvfs(m_currentDir.toLocal8Bit().constData(), &st) == 0 && st.f_blocks > 0) {
-    const std::int64_t fr = static_cast<std::int64_t>(st.f_frsize > 0 ? st.f_frsize : st.f_bsize);
-    const std::int64_t total = static_cast<std::int64_t>(st.f_blocks) * fr;
-    const std::int64_t avail = static_cast<std::int64_t>(st.f_bavail) * fr;
-    const double usedRatio = total > 0 ? std::clamp(static_cast<double>(total - avail) / static_cast<double>(total), 0.0, 1.0) : 0.0;
-    m_freeSpaceLbl->setText(QStringLiteral("%1 free").arg(lerp::files::formatBytes(avail)));
-    m_freeSpaceBar->setValue(usedRatio);
-    m_freeSpaceBar->setColorRole(usedRatio > 0.88 ? ColorRole::Danger : ColorRole::Accent);
-    m_freeSpaceBox->setVisibleInLayout(true);
-  } else {
-    m_freeSpaceBox->setVisibleInLayout(false);
-  }
+  const QByteArray targetPath = QFile::encodeName(m_currentDir);
+  auto disp = m_disp;
+  auto async = m_async;
+  std::thread([disp, async, targetPath, fsGen]() {
+    struct statvfs st {};
+    const bool ok = (::statvfs(targetPath.constData(), &st) == 0 && st.f_blocks > 0);
+    std::int64_t avail = 0;
+    double usedRatio = 0.0;
+    if (ok) {
+      const std::int64_t fr = static_cast<std::int64_t>(st.f_frsize > 0 ? st.f_frsize : st.f_bsize);
+      const std::int64_t total = static_cast<std::int64_t>(st.f_blocks) * fr;
+      avail = static_cast<std::int64_t>(st.f_bavail) * fr;
+      usedRatio = total > 0
+          ? std::clamp(static_cast<double>(total - avail) / static_cast<double>(total), 0.0, 1.0)
+          : 0.0;
+    }
+    UiDispatcher<FilesApp>::post(disp, [disp, async, ok, avail, usedRatio, fsGen]() {
+      FilesApp* self = disp->owner.data();
+      if (!self || async->freeSpaceGen.load(std::memory_order_acquire) != fsGen) return;
+      if (!self->m_freeSpaceBox || !self->m_freeSpaceLbl || !self->m_freeSpaceBar) return;
+      if (ok) {
+        self->m_freeSpaceLbl->setText(QStringLiteral("%1 free").arg(lerp::files::formatBytes(avail)));
+        self->m_freeSpaceBar->setValue(usedRatio);
+        self->m_freeSpaceBar->setColorRole(usedRatio > 0.88 ? ColorRole::Danger : ColorRole::Accent);
+        self->m_freeSpaceBox->setVisibleInLayout(true);
+      } else {
+        self->m_freeSpaceBox->setVisibleInLayout(false);
+      }
+    });
+  }).detach();
 }
 
 void FilesApp::updateStatusLabel() {
@@ -1057,15 +1070,12 @@ void FilesApp::updateStatusLabel() {
     std::int64_t totalBytes = 0;
     QString singleName;
     for (const QString& sp : sel) {
-      for (const auto& e : m_entries) {
-        if (e.path == sp) {
-          if (sel.size() == 1) singleName = e.name;
-          if (e.isDir) ++folders;
-          else {
-            ++files;
-            if (e.sizeBytes > 0) totalBytes += e.sizeBytes;
-          }
-          break;
+      if (const auto* e = findEntryByPath(sp)) {
+        if (sel.size() == 1) singleName = e->name;
+        if (e->isDir) ++folders;
+        else {
+          ++files;
+          if (e->sizeBytes > 0) totalBytes += e->sizeBytes;
         }
       }
     }

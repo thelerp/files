@@ -188,11 +188,15 @@ void FilesApp::invalidateFolderSizeCacheFor(const QString& dirPath) {
 void FilesApp::reloadDir() {
   const QString dir = m_currentDir;
   m_async->scanGen.fetch_add(1, std::memory_order_acq_rel);
+  m_async->folderSizeGen.fetch_add(1, std::memory_order_acq_rel);
+  m_async->projectionGen.fetch_add(1, std::memory_order_acq_rel);
   m_async->searchGen.fetch_add(1, std::memory_order_acq_rel);
   if (m_recursiveSearch) m_recursiveSearch->cancel();
+  m_thumbScheduler.reset();
+  m_snapTracker.reset();
+  m_catalogueLookup.clear();
   m_deferredDirReload = false;
   m_baseEntries.clear();
-  ThumbnailPool::instance().cancelFor(this);
 
   if (dir == networkVirtualPath()) {
     if (m_dirSession) m_dirSession->cancel();
@@ -201,18 +205,22 @@ void FilesApp::reloadDir() {
   }
 
   if (m_dirSession) {
+    updateCataloguePolicy();
     m_dirSession->open(FileEngine::locationFromPathOrUri(dir));
   }
 }
 
 void FilesApp::startFolderSizeWorker(std::uint64_t gen) {
-  // Collect uncached non-virtual directories in current display order (up to 48 folders)
+  // Only measure recursive folder sizes when the Size column is visible (List view)
+  // or explicitly sorting by Size.
+  if (m_viewMode != ViewMode::List && m_sortKey != SortKey::Size) return;
+  // Collect uncached non-virtual directories in current display order (up to 24 folders)
   std::vector<QString> dirsToMeasure;
-  dirsToMeasure.reserve(48);
+  dirsToMeasure.reserve(24);
   {
     std::lock_guard<std::mutex> lk(m_async->sizeCacheMu);
     for (int idx : m_filtered) {
-      if (dirsToMeasure.size() >= 48) break;
+      if (dirsToMeasure.size() >= 24) break;
       const auto& e = m_entries[idx];
       const std::string pStd = QFile::encodeName(e.path).toStdString();
       if (e.isDir && !e.isSymlink && !isVirtualOrPseudoRoot(pStd) &&
@@ -228,7 +236,7 @@ void FilesApp::startFolderSizeWorker(std::uint64_t gen) {
   std::thread([disp, async, dirs = std::move(dirsToMeasure), gen]() {
     std::vector<std::pair<QString, std::int64_t>> batch;
     batch.reserve(8);
-    int totalBudget = 150000;
+    int totalBudget = 80000;
 
     auto flushBatch = [&]() {
       if (batch.empty()) return;
@@ -236,16 +244,13 @@ void FilesApp::startFolderSizeWorker(std::uint64_t gen) {
       batch.clear();
       UiDispatcher<FilesApp>::post(disp, [disp, async, payload = std::move(payload), gen]() {
         FilesApp* self = disp->owner.data();
-        if (!self || async->scanGen.load(std::memory_order_acquire) != gen) return;
+        if (!self || async->folderSizeGen.load(std::memory_order_acquire) != gen) return;
         bool changed = false;
         for (const auto& [path, bytes] : payload) {
-          for (auto& e : self->m_entries) {
-            if (e.path == path) {
-              e.sizeBytes = bytes;
-              e.sizeText = lerp::files::formatBytes(bytes);
-              changed = true;
-              break;
-            }
+          if (auto* e = self->findEntryByPath(path)) {
+            e->sizeBytes = bytes;
+            e->sizeText = lerp::files::formatBytes(bytes);
+            changed = true;
           }
         }
         if (changed) {
@@ -258,11 +263,11 @@ void FilesApp::startFolderSizeWorker(std::uint64_t gen) {
 
     for (const QString& p : dirs) {
       if (totalBudget <= 0 || !disp->alive.load(std::memory_order_acquire) ||
-          async->scanGen.load(std::memory_order_acquire) != gen) {
+          async->folderSizeGen.load(std::memory_order_acquire) != gen) {
         return;
       }
       const std::int64_t sz = computeFolderSizeCapped(
-          std::filesystem::path(p.toStdString()), async->scanGen, gen, 25000, &totalBudget);
+          std::filesystem::path(p.toStdString()), async->folderSizeGen, gen, 25000, &totalBudget);
       if (sz == -1) return;
       if (sz < 0) continue;
       {
@@ -303,7 +308,8 @@ std::vector<QString> FilesApp::selectedPaths() const {
   if (!m_multiSelected.empty()) {
     out.reserve(m_multiSelected.size());
     // Preserve visual display order (critical for Batch Rename numbering!)
-    std::set<QString> emitted;
+    std::unordered_set<QString> emitted;
+    emitted.reserve(m_multiSelected.size());
     for (int idx : m_filtered) {
       const QString& p = m_entries[static_cast<qsizetype>(idx)].path;
       if (m_multiSelected.count(p) > 0 && emitted.insert(p).second) out.push_back(p);
@@ -435,7 +441,8 @@ void FilesApp::onRowClicked(int filteredIdx, Qt::KeyboardModifiers mods, Qt::Mou
 }
 
 void FilesApp::invertSelection() {
-  std::set<QString> next;
+  std::unordered_set<QString> next;
+  next.reserve(m_filtered.size());
   for (int idx : m_filtered) {
     const QString& p = m_entries[static_cast<qsizetype>(idx)].path;
     if (!isSelectedPath(p)) next.insert(p);
@@ -451,6 +458,7 @@ void FilesApp::openSearchBar(const QString& initialText, bool selectAll) {
   if (m_pathBarOpen) closePathBar();
   const bool wasOpen = m_searchBarOpen;
   m_searchBarOpen = true;
+  updateCataloguePolicy();
   m_crumbBar->setVisibleInLayout(false);
   m_searchBox->setVisible(true);
   if (m_searchToggleBtn) m_searchToggleBtn->setActive(true);
@@ -475,12 +483,14 @@ void FilesApp::startRecursiveSearchIfNeeded(const QString& query) {
   if (query.size() < 2 || isVirtualDir(m_currentDir) || m_currentDir.isEmpty()) {
     if (!m_baseEntries.isEmpty() && m_entries.size() != m_baseEntries.size()) {
       m_entries = m_baseEntries;
+      rebuildPathIndex();
     }
     applyFilterAndSort();
     return;
   }
   // Filter current folder synchronously first for instant 0ms response!
   m_entries = m_baseEntries;
+  rebuildPathIndex();
   applyFilterAndSort();
 
   // Delegate recursive search to engine (works natively on local AND SMB/SFTP/MTP locations!)
@@ -496,7 +506,11 @@ void FilesApp::closeSearchBar() {
   m_filterQuery.clear();
   m_searchBox->clear();
   m_searchBox->setVisible(false);
-  if (!m_baseEntries.isEmpty()) m_entries = m_baseEntries;
+  if (!m_baseEntries.isEmpty()) {
+    m_entries = m_baseEntries;
+    rebuildPathIndex();
+  }
+  updateCataloguePolicy();
   if (m_searchToggleBtn) m_searchToggleBtn->setActive(false);
   if (!m_pathBarOpen) {
     m_crumbBar->setVisibleInLayout(true);
@@ -656,9 +670,7 @@ bool FilesApp::handleViewKeyPress(int key, Qt::KeyboardModifiers mods, const QSt
 
 const lerp::files::FileEntry* FilesApp::findSelectedEntry() const {
   if (m_selectedPath.isEmpty()) return nullptr;
-  for (const auto& e : m_entries) {
-    if (e.path == m_selectedPath) return &e;
-  }
+  if (const auto* e = findEntryByPath(m_selectedPath)) return e;
   for (const auto& e : m_millerChildEntries) {
     if (e.path == m_selectedPath) return &e;
   }
@@ -669,7 +681,9 @@ const lerp::files::FileEntry* FilesApp::findSelectedEntry() const {
 }
 
 void FilesApp::launchFileOrNotify(const lerp::files::FileEntry& e) {
-  if (e.isBrokenSymlink) {
+  const bool brokenSymlink =
+      e.isBrokenSymlink || (e.isSymlink && !FileEngine::isUriLocation(e.path) && !QFileInfo::exists(e.path));
+  if (brokenSymlink) {
     ConfirmDialogSpec spec;
     spec.title = QStringLiteral("Broken Symbolic Link");
     spec.message = QStringLiteral("“%1” points to a target that no longer exists. Move this broken link to Trash?").arg(e.name);

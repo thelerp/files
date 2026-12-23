@@ -365,13 +365,10 @@ void FilesApp::showPropertiesSelected() {
     int files = 0;
     std::int64_t totalBytes = 0;
     for (const QString& p : sel) {
-      for (const auto& e : m_entries) {
-        if (e.path == p) {
-          if (e.isDir) ++folders;
-          else ++files;
-          if (e.sizeBytes > 0) totalBytes += e.sizeBytes;
-          break;
-        }
+      if (const auto* e = findEntryByPath(p)) {
+        if (e->isDir) ++folders;
+        else ++files;
+        if (e->sizeBytes > 0) totalBytes += e->sizeBytes;
       }
     }
     QString summary;

@@ -181,11 +181,8 @@ void FilesApp::restoreSelectedFromTrash() {
   std::vector<luciole::DirectoryEntry> entries;
   entries.reserve(sel.size());
   for (const QString& p : sel) {
-    for (const auto& e : m_entries) {
-      if (e.path == p && !e.trashUri.isEmpty()) {
-        entries.push_back(FileEngine::makeTrashEntry(e.trashUri, e.name, e.origPath, e.isDir, e.isSymlink));
-        break;
-      }
+    if (const auto* e = findEntryByPath(p); e && !e->trashUri.isEmpty()) {
+      entries.push_back(FileEngine::makeTrashEntry(e->trashUri, e->name, e->origPath, e->isDir, e->isSymlink));
     }
   }
   if (entries.empty()) return;
@@ -260,11 +257,8 @@ void FilesApp::permanentDeleteSelected() {
   std::vector<QString> targets;
   if (inTrash) {
     for (const QString& p : sel) {
-      for (const auto& e : m_entries) {
-        if (e.path == p && !e.trashUri.isEmpty()) {
-          targets.push_back(e.trashUri);
-          break;
-        }
+      if (const auto* e = findEntryByPath(p); e && !e->trashUri.isEmpty()) {
+        targets.push_back(e->trashUri);
       }
     }
   } else {

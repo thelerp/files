@@ -33,6 +33,7 @@
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -96,10 +97,13 @@ class FilesApp final : public QObject {
 public:
   struct AsyncState {
     std::atomic<std::uint64_t> scanGen{0};
+    std::atomic<std::uint64_t> folderSizeGen{0};
+    std::atomic<std::uint64_t> projectionGen{0};
     std::atomic<std::uint64_t> splitScanGen{0};
     std::atomic<std::uint64_t> previewGen{0};
     std::atomic<std::uint64_t> drivesGen{0};
     std::atomic<std::uint64_t> searchGen{0};
+    std::atomic<std::uint64_t> freeSpaceGen{0};
 
     std::mutex sizeCacheMu;
     std::unordered_map<std::string, std::int64_t> folderSizeCache;
@@ -115,7 +119,7 @@ protected:
 
 private:
   enum class ViewMode { Grid, List, Columns };
-  enum class SortKey { Name, Type, Size, Modified };
+  using SortKey = EntrySortKey;
 
   static constexpr qreal kTypeColW = 112.0;
   static constexpr qreal kSizeColW = 104.0;
@@ -220,6 +224,24 @@ private:
   void buildMainViews(lerp::kit::FlexItem* mainCanvas);
   QImage resolveEntryIcon(const lerp::files::FileEntry& e, int dim);
   void requestThumbForView(const QString& path, int dim, bool priority = false);
+  void requestThumbForEntry(const lerp::files::FileEntry& e, int dim, bool priority = false);
+  void requestCatalogueMetadataForEntry(const lerp::files::FileEntry& e);
+  void patchCatalogueFacts(const luciole::DirectorySnapshot& snap);
+  void updateCataloguePolicy();
+  void rebuildPathIndex();
+  [[nodiscard]] const lerp::files::FileEntry* findEntryByPath(const QString& path) const;
+  [[nodiscard]] lerp::files::FileEntry* findEntryByPath(const QString& path);
+  void scheduleDirectoryProjection(const luciole::DirectorySnapshot& snap);
+  void applyProjectedDirectory(
+      QVector<lerp::files::FileEntry> entries,
+      std::vector<int> filtered,
+      bool isReady,
+      bool isIncremental,
+      std::uint64_t snapGen,
+      std::size_t snapCount,
+      bool isCatalogue,
+      std::unordered_map<QString, std::pair<std::size_t, std::uint64_t>> catalogueLookup);
+  void commitFilteredIndices(std::vector<int> filtered);
   void loadMillerParentAsync();
   void updateViewportVisibility();
   void applyFilterAndSort();
@@ -383,6 +405,10 @@ private:
   bool m_mountRetryInFlight = false;
   QFileSystemWatcher* m_dirWatcher = nullptr;
   QTimer* m_dirReloadTimer = nullptr;
+  ThumbnailScheduler m_thumbScheduler;
+  SnapshotTracker m_snapTracker;
+  std::unordered_map<QString, int> m_pathToEntryIdx;
+  std::unordered_map<QString, std::pair<std::size_t, std::uint64_t>> m_catalogueLookup;
   std::vector<BookmarkEntry> m_bookmarks;
   std::vector<DriveInfo> m_drives;
   std::unordered_map<std::string, std::pair<QString, QString>> m_extIconCache;
@@ -397,7 +423,7 @@ private:
   QString m_currentDir;
   QString m_selectedPath;
   QString m_pendingSelectPath;
-  std::set<QString> m_multiSelected;
+  std::unordered_set<QString> m_multiSelected;
   int m_cursorIdx = -1;
   int m_anchorIdx = -1;
   bool m_pathBarOpen = false;

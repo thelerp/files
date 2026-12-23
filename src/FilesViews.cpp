@@ -117,12 +117,16 @@ void FilesApp::FileListRow::bind(int index) {
     checkIc->setColorRole(sel ? ColorRole::Accent : ColorRole::TextMuted);
   }
 
+  if (app->m_snapTracker.catalogue && !e.isDir && e.modifiedMs == 0 && e.sizeText == QLatin1String("—")) {
+    app->requestCatalogueMetadataForEntry(e);
+  }
+
   const int icPx = static_cast<int>(std::lround(Tokens::ControlSize::Lg * app->m_zoom));
   iconImg->setFixedSize(icPx, icPx);
   QImage img;
   if (e.hasThumb) {
     if (!ThumbnailPool::instance().tryGet(e.path, 48, img)) {
-      app->requestThumbForView(e.path, 256, false);
+      app->requestThumbForEntry(e, 256, false);
     }
   }
   if (img.isNull()) img = app->resolveEntryIcon(e, std::max(64, icPx * 2));
@@ -214,11 +218,15 @@ void FilesApp::FileGridTile::bind(int index) {
   const int fontPx = static_cast<int>(std::lround(static_cast<double>(Tokens::Type::Label) * std::clamp(app->m_zoom, 0.90, 1.20)));
   const QFont::Weight weight = sel ? QFont::Medium : QFont::Normal;
 
+  if (app->m_snapTracker.catalogue && !e.isDir && e.modifiedMs == 0 && e.sizeText == QLatin1String("—")) {
+    app->requestCatalogueMetadataForEntry(e);
+  }
+
   iconImg->setFixedSize(icDim, icDim);
   QImage img;
   if (e.hasThumb) {
     if (!ThumbnailPool::instance().tryGet(e.path, 128, img)) {
-      app->requestThumbForView(e.path, 256, false);
+      app->requestThumbForEntry(e, 256, false);
     }
   }
   if (img.isNull()) img = app->resolveEntryIcon(e, std::max(128, static_cast<int>(icDim * 2)));
@@ -441,14 +449,196 @@ QImage FilesApp::resolveEntryIcon(const lerp::files::FileEntry& e, int dim) {
   return IconThemeCache::instance().iconFor(e.isDir, e.path, mimeIc, genericIc, dim);
 }
 
-void FilesApp::requestThumbForView(const QString& path, int dim, bool priority) {
-  if (ThumbnailPool::instance().isKnownFailed(path)) return;
-  const std::uint64_t gen = m_async->scanGen.load(std::memory_order_acquire);
-  ThumbnailPool::instance().request(this, path, dim, priority, [this, gen](const QImage& img) {
-    if (!img.isNull() && m_async->scanGen.load(std::memory_order_acquire) == gen) {
-      refreshAllViews();
+namespace {
+
+constexpr std::size_t kAsyncProjectionThreshold = 512;
+constexpr qsizetype kAsyncSortThreshold = 2000;
+
+void fillCachedFolderSizes(QVector<FileEntry>& entries, FilesApp::AsyncState& async) {
+  std::lock_guard<std::mutex> lk(async.sizeCacheMu);
+  for (auto& e : entries) {
+    if (!e.isDir) continue;
+    if (auto it = async.folderSizeCache.find(QFile::encodeName(e.path).toStdString());
+        it != async.folderSizeCache.end()) {
+      e.sizeBytes = it->second;
+      e.sizeText = lerp::files::formatBytes(it->second);
     }
-  });
+  }
+}
+
+std::unordered_map<QString, std::pair<std::size_t, std::uint64_t>> buildCatalogueLookup(
+    const luciole::DirectoryEntries& srcEntries,
+    const QVector<FileEntry>& converted,
+    bool showHidden) {
+  std::unordered_map<QString, std::pair<std::size_t, std::uint64_t>> lookup;
+  if (!srcEntries.isCatalogue()) return lookup;
+  lookup.reserve(static_cast<std::size_t>(converted.size()));
+  qsizetype outIdx = 0;
+  for (std::size_t i = 0; i < srcEntries.size() && outIdx < converted.size(); ++i) {
+    const auto brief = srcEntries.brief(i);
+    if (!showHidden && brief.hidden) continue;
+    if (!srcEntries.known(i)) {
+      lookup.emplace(converted[outIdx].path, std::make_pair(i, brief.id));
+    }
+    ++outIdx;
+  }
+  return lookup;
+}
+
+} // namespace
+
+void FilesApp::requestThumbForView(const QString& path, int dim, bool priority) {
+  m_thumbScheduler.request(path, dim, priority);
+}
+
+void FilesApp::requestThumbForEntry(const lerp::files::FileEntry& e, int dim, bool priority) {
+  m_thumbScheduler.request(e.path, dim, priority, e.modifiedMs);
+}
+
+void FilesApp::requestCatalogueMetadataForEntry(const lerp::files::FileEntry& e) {
+  if (!m_dirSession || !m_snapTracker.catalogue) return;
+  if (const auto it = m_catalogueLookup.find(e.path); it != m_catalogueLookup.end()) {
+    m_dirSession->requestMetadata(it->second.first, it->second.second, 0);
+  }
+}
+
+void FilesApp::patchCatalogueFacts(const luciole::DirectorySnapshot& snap) {
+  if (m_catalogueLookup.empty()) return;
+  bool anyPatched = false;
+  for (auto it = m_catalogueLookup.begin(); it != m_catalogueLookup.end();) {
+    const std::size_t srcIdx = it->second.first;
+    if (srcIdx < snap.entries.size()) {
+      if (const auto* full = snap.entries.known(srcIdx)) {
+        if (const auto rowIt = m_pathToEntryIdx.find(it->first);
+            rowIt != m_pathToEntryIdx.end() && rowIt->second >= 0 && rowIt->second < m_entries.size()) {
+          FileEntry patched = FileEngine::toFileEntry(*full);
+          m_entries[rowIt->second] = patched;
+          if (rowIt->second < m_baseEntries.size()) m_baseEntries[rowIt->second] = std::move(patched);
+          anyPatched = true;
+        }
+        it = m_catalogueLookup.erase(it);
+        continue;
+      }
+    }
+    ++it;
+  }
+  if (anyPatched) {
+    m_thumbScheduler.scheduleRefresh();
+    if (!m_selectedPath.isEmpty()) updatePreviewPane();
+  }
+}
+
+void FilesApp::updateCataloguePolicy() {
+  if (!m_dirSession) return;
+  const bool allowCatalogue = (m_sortKey == SortKey::Name) && !m_searchBarOpen && !isVirtualDir(m_currentDir);
+  m_dirSession->setCatalogueEnabled(allowCatalogue);
+}
+
+void FilesApp::rebuildPathIndex() {
+  m_pathToEntryIdx.clear();
+  m_pathToEntryIdx.reserve(static_cast<std::size_t>(m_entries.size()));
+  for (qsizetype i = 0; i < m_entries.size(); ++i) {
+    m_pathToEntryIdx.emplace(m_entries[i].path, static_cast<int>(i));
+  }
+}
+
+const lerp::files::FileEntry* FilesApp::findEntryByPath(const QString& path) const {
+  const auto it = m_pathToEntryIdx.find(path);
+  if (it == m_pathToEntryIdx.end() || it->second < 0 || it->second >= m_entries.size()) return nullptr;
+  return &m_entries[it->second];
+}
+
+lerp::files::FileEntry* FilesApp::findEntryByPath(const QString& path) {
+  const auto it = m_pathToEntryIdx.find(path);
+  if (it == m_pathToEntryIdx.end() || it->second < 0 || it->second >= m_entries.size()) return nullptr;
+  return &m_entries[it->second];
+}
+
+void FilesApp::scheduleDirectoryProjection(const luciole::DirectorySnapshot& snap) {
+  const std::uint64_t projGen = m_async->projectionGen.fetch_add(1, std::memory_order_acq_rel) + 1;
+  const bool showHidden = m_showHidden;
+  const bool fillLocalSizes = !isVirtualDir(m_currentDir) && !isRemoteDir();
+  const bool skipSort = (m_currentDir == recentVirtualPath());
+  const QString filterQuery = m_filterQuery;
+  const SortKey sortKey = m_sortKey;
+  const bool sortAsc = m_sortAsc;
+  const bool foldersFirst = m_foldersFirst;
+  const bool isReady = (snap.status == luciole::DirectoryStatus::Ready);
+  const bool isIncremental = snap.incrementalResults;
+  const std::uint64_t snapGen = snap.generation;
+  const std::size_t snapCount = snap.entries.size();
+  const bool isCatalogue = snap.entries.isCatalogue();
+
+  if (snapCount <= kAsyncProjectionThreshold) {
+    QVector<FileEntry> entries = FileEngine::toFileEntries(snap.entries, showHidden);
+    if (fillLocalSizes) fillCachedFolderSizes(entries, *m_async);
+    auto lookup = buildCatalogueLookup(snap.entries, entries, showHidden);
+    std::vector<int> filtered = computeFilteredSortedIndices(
+        entries, filterQuery, sortKey, sortAsc, foldersFirst, skipSort);
+    applyProjectedDirectory(std::move(entries), std::move(filtered), isReady, isIncremental,
+                            snapGen, snapCount, isCatalogue, std::move(lookup));
+    return;
+  }
+
+  // Huge directory (> 512 entries): run immutable DirectoryEntries -> FileEntry conversion
+  // and precomputed-key sort off the main thread so the UI stays responsive.
+  luciole::DirectoryEntries immutableEntries = snap.entries;
+  auto disp = m_disp;
+  auto async = m_async;
+  std::thread([disp, async, immutableEntries = std::move(immutableEntries), showHidden, fillLocalSizes,
+               filterQuery, sortKey, sortAsc, foldersFirst, skipSort, isReady, isIncremental,
+               snapGen, snapCount, isCatalogue, projGen]() mutable {
+    if (!disp->alive.load(std::memory_order_acquire) ||
+        async->projectionGen.load(std::memory_order_acquire) != projGen) {
+      return;
+    }
+    QVector<FileEntry> entries = FileEngine::toFileEntries(immutableEntries, showHidden);
+    if (async->projectionGen.load(std::memory_order_acquire) != projGen) return;
+    if (fillLocalSizes) fillCachedFolderSizes(entries, *async);
+    auto lookup = buildCatalogueLookup(immutableEntries, entries, showHidden);
+    if (async->projectionGen.load(std::memory_order_acquire) != projGen) return;
+    std::vector<int> filtered = computeFilteredSortedIndices(
+        entries, filterQuery, sortKey, sortAsc, foldersFirst, skipSort);
+    if (async->projectionGen.load(std::memory_order_acquire) != projGen) return;
+
+    UiDispatcher<FilesApp>::post(
+        disp,
+        [disp, async, entries = std::move(entries), filtered = std::move(filtered), isReady, isIncremental,
+         snapGen, snapCount, isCatalogue, lookup = std::move(lookup), projGen]() mutable {
+          FilesApp* self = disp->owner.data();
+          if (!self || async->projectionGen.load(std::memory_order_acquire) != projGen) return;
+          self->applyProjectedDirectory(std::move(entries), std::move(filtered), isReady, isIncremental,
+                                        snapGen, snapCount, isCatalogue, std::move(lookup));
+        });
+  }).detach();
+}
+
+void FilesApp::applyProjectedDirectory(
+    QVector<lerp::files::FileEntry> entries,
+    std::vector<int> filtered,
+    bool isReady,
+    bool isIncremental,
+    std::uint64_t snapGen,
+    std::size_t snapCount,
+    bool isCatalogue,
+    std::unordered_map<QString, std::pair<std::size_t, std::uint64_t>> catalogueLookup) {
+  m_snapTracker.record(snapGen, isReady, snapCount, isCatalogue);
+  m_catalogueLookup = std::move(catalogueLookup);
+
+  m_entries = std::move(entries);
+  m_baseEntries = m_entries;
+  rebuildPathIndex();
+  commitFilteredIndices(std::move(filtered));
+
+  if (!m_pendingSelectPath.isEmpty() && isReady) {
+    const QString want = std::exchange(m_pendingSelectPath, {});
+    selectByPath(want, true);
+  }
+  if (isReady && !isIncremental && !isVirtualDir(m_currentDir) && !isRemoteDir()) {
+    const std::uint64_t fsGen = m_async->folderSizeGen.fetch_add(1, std::memory_order_acq_rel) + 1;
+    startFolderSizeWorker(fsGen);
+    if (m_viewMode == ViewMode::Columns) loadMillerParentAsync();
+  }
 }
 
 void FilesApp::loadMillerParentAsync() {
@@ -523,58 +713,8 @@ void FilesApp::updateViewportVisibility() {
   m_win->relayoutIfDirty(false);
 }
 
-void FilesApp::applyFilterAndSort() {
-  m_filtered.clear();
-  m_filtered.reserve(static_cast<std::size_t>(m_entries.size()));
-
-  // Multi-word token matching
-  const QStringList tokens = m_filterQuery.isEmpty()
-      ? QStringList()
-      : m_filterQuery.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
-
-  for (qsizetype i = 0; i < m_entries.size(); ++i) {
-    const auto& e = m_entries[i];
-    if (!tokens.isEmpty()) {
-      bool allMatch = true;
-      for (const QString& tok : tokens) {
-        if (!e.name.contains(tok, Qt::CaseInsensitive)) {
-          allMatch = false;
-          break;
-        }
-      }
-      if (!allMatch) continue;
-    }
-    m_filtered.push_back(static_cast<int>(i));
-  }
-
-  if (m_currentDir != recentVirtualPath()) {
-    std::sort(m_filtered.begin(), m_filtered.end(), [this](int ia, int ib) {
-      const auto& a = m_entries[ia];
-      const auto& b = m_entries[ib];
-      if (m_foldersFirst && a.isDir != b.isDir) return a.isDir;
-      int cmp = 0;
-      switch (m_sortKey) {
-      case SortKey::Name:
-        cmp = naturalCompare(a.name, b.name);
-        break;
-      case SortKey::Type:
-        if (a.isDir != b.isDir) {
-          cmp = a.isDir ? -1 : 1;
-        } else {
-          cmp = naturalCompare(a.typeText, b.typeText);
-        }
-        break;
-      case SortKey::Size:
-        cmp = (a.sizeBytes < b.sizeBytes) ? -1 : (a.sizeBytes > b.sizeBytes ? 1 : 0);
-        break;
-      case SortKey::Modified:
-        cmp = (a.modifiedMs < b.modifiedMs) ? -1 : (a.modifiedMs > b.modifiedMs ? 1 : 0);
-        break;
-      }
-      if (cmp == 0) cmp = naturalCompare(a.name, b.name);
-      return m_sortAsc ? (cmp < 0) : (cmp > 0);
-    });
-  }
+void FilesApp::commitFilteredIndices(std::vector<int> filtered) {
+  m_filtered = std::move(filtered);
 
   auto sortTxt = [this](const char* base, SortKey k) {
     if (m_sortKey != k) return QString::fromUtf8(base);
@@ -600,6 +740,40 @@ void FilesApp::applyFilterAndSort() {
   if (m_millerCols[0]) m_millerCols[0]->setCount(static_cast<int>(m_millerParentEntries.size()));
   if (m_millerCols[1]) m_millerCols[1]->setCount(cnt);
   updateStatusLabel();
+}
+
+void FilesApp::applyFilterAndSort() {
+  const std::uint64_t projGen = m_async->projectionGen.fetch_add(1, std::memory_order_acq_rel) + 1;
+  const bool skipSort = (m_currentDir == recentVirtualPath());
+  const SortKey sortKey = m_sortKey;
+
+  if (m_entries.size() <= kAsyncSortThreshold) {
+    commitFilteredIndices(computeFilteredSortedIndices(
+        m_entries, m_filterQuery, sortKey, m_sortAsc, m_foldersFirst, skipSort));
+    return;
+  }
+
+  // Offload large filter/sort passes to a worker thread so the UI never blocks.
+  QVector<FileEntry> entriesCopy = m_entries;
+  const QString queryCopy = m_filterQuery;
+  const bool asc = m_sortAsc;
+  const bool dirsFirst = m_foldersFirst;
+  auto disp = m_disp;
+  auto async = m_async;
+  std::thread([disp, async, entriesCopy = std::move(entriesCopy), queryCopy, sortKey, asc, dirsFirst, skipSort, projGen]() {
+    if (!disp->alive.load(std::memory_order_acquire) ||
+        async->projectionGen.load(std::memory_order_acquire) != projGen) {
+      return;
+    }
+    std::vector<int> filtered = computeFilteredSortedIndices(
+        entriesCopy, queryCopy, sortKey, asc, dirsFirst, skipSort);
+    if (async->projectionGen.load(std::memory_order_acquire) != projGen) return;
+    UiDispatcher<FilesApp>::post(disp, [disp, async, filtered = std::move(filtered), projGen]() mutable {
+      FilesApp* self = disp->owner.data();
+      if (!self || async->projectionGen.load(std::memory_order_acquire) != projGen) return;
+      self->commitFilteredIndices(std::move(filtered));
+    });
+  }).detach();
 }
 
 void FilesApp::refreshAllViews() {
@@ -702,6 +876,10 @@ void FilesApp::setViewMode(ViewMode m) {
     Motion::fadeIn(m_columnsWrap, 140, 0.994);
     loadMillerParentAsync();
   }
+  if (isList && !isVirtualDir(m_currentDir) && !isRemoteDir()) {
+    const std::uint64_t fsGen = m_async->folderSizeGen.fetch_add(1, std::memory_order_acq_rel) + 1;
+    startFolderSizeWorker(fsGen);
+  }
   refreshAllViews();
   savePreferences();
 }
@@ -745,7 +923,12 @@ void FilesApp::toggleSort(SortKey k) {
     m_sortKey = k;
     m_sortAsc = (k == SortKey::Name || k == SortKey::Type);
   }
+  updateCataloguePolicy();
   applyFilterAndSort();
+  if (m_sortKey == SortKey::Size && !isVirtualDir(m_currentDir) && !isRemoteDir()) {
+    const std::uint64_t fsGen = m_async->folderSizeGen.fetch_add(1, std::memory_order_acq_rel) + 1;
+    startFolderSizeWorker(fsGen);
+  }
   savePreferences();
 }
 
