@@ -73,7 +73,7 @@ protected:
 
 private:
   enum class ViewMode { List, Grid };
-  enum class SortKey { Name, Modified, Size, Type };
+  using SortKey = EntrySortKey;
 
   static constexpr qreal kTypeColW = 96.0;
   static constexpr qreal kSizeColW = 82.0;
@@ -137,10 +137,12 @@ private:
   void openSortMenu();
   void updateViewportVisibility();
   void refreshViews();
-  void requestThumbAsync(const QString& path, int dim, bool priority = false);
+  void requestThumbAsync(const QString& path, int dim, bool priority = false, qint64 modifiedMs = 0);
   void bindListRow(ListRow* row, int index);
   void bindGridCell(GridCell* cell, int index);
   void updatePreview();
+  void scheduleDirectoryProjection(const luciole::DirectorySnapshot& snap);
+  void applyFilteredEntries(std::vector<lerp::files::FileEntry> filtered);
 
   // Shortcuts, selection, navigation, portal filters/choices/accept (FileChooserApp.cpp)
   void installShortcuts();
@@ -193,7 +195,11 @@ private:
   int m_wheelZoomAccum = 0;
 
   std::atomic<std::uint64_t> m_scanGen{0};
+  std::atomic<std::uint64_t> m_projectionGen{0};
+  std::atomic<std::uint64_t> m_previewGen{0};
   std::unique_ptr<luciole::DirectorySession> m_dirSession;
+  ThumbnailScheduler m_thumbScheduler;
+  SnapshotTracker m_snapTracker;
   QVector<lerp::files::FileEntry> m_allEntries;
   std::vector<lerp::files::FileEntry> m_filtered;
   std::unordered_set<std::string> m_selected;

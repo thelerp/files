@@ -790,13 +790,8 @@ void FileChooserApp::refreshViews() {
   else m_listView->refreshVisible();
 }
 
-void FileChooserApp::requestThumbAsync(const QString& path, int dim, bool priority) {
-  if (ThumbnailPool::instance().isKnownFailed(path)) return;
-  ThumbnailPool::instance().request(this, path, dim, priority, [this](const QImage& img) {
-    if (img.isNull()) return;
-    refreshViews();
-    if (m_previewOpen) updatePreview();
-  });
+void FileChooserApp::requestThumbAsync(const QString& path, int dim, bool priority, qint64 modifiedMs) {
+  m_thumbScheduler.request(path, dim, priority, modifiedMs);
 }
 
 void FileChooserApp::bindListRow(ListRow* row, int index) {
@@ -817,7 +812,7 @@ void FileChooserApp::bindListRow(ListRow* row, int index) {
     row->iconView->setImage(img);
   } else {
     row->iconView->setImage(IconThemeCache::instance().iconFor(e.isDir, e.path, e.iconName, {}, 32));
-    if (!e.isDir && isThumbnailableFilename(e.name)) requestThumbAsync(e.path, 128, false);
+    if (!e.isDir && isThumbnailableFilename(e.name)) requestThumbAsync(e.path, 128, false, e.modifiedMs);
   }
 }
 
@@ -843,7 +838,7 @@ void FileChooserApp::bindGridCell(GridCell* cell, int index) {
       cell->thumb->setImage(img);
     } else {
       cell->thumb->setImage(IconThemeCache::instance().iconFor(false, e.path, e.iconName, {}, 64));
-      requestThumbAsync(e.path, 256, false);
+      requestThumbAsync(e.path, 256, false, e.modifiedMs);
     }
   } else {
     cell->thumb->setImage(IconThemeCache::instance().iconFor(e.isDir, e.path, e.iconName, {}, 64));
@@ -877,7 +872,17 @@ void FileChooserApp::updatePreview() {
   } else {
     m_previewImg->setImage(IconThemeCache::instance().iconFor(fi.isDir(), path, {}, {}, 64));
     if (!fi.isDir() && fi.size() > 0 && fi.size() < 512 * 1024) {
-      m_previewText->setText(lerp::files::readTextPreviewSync(path, 600).trimmed());
+      const std::uint64_t pgen = m_previewGen.fetch_add(1, std::memory_order_acq_rel) + 1;
+      auto disp = m_disp;
+      std::thread([disp, path, pgen]() {
+        QString snippet = lerp::files::readTextPreviewSync(path, 600).trimmed();
+        if (snippet.isEmpty()) return;
+        UiDispatcher<FileChooserApp>::post(disp, [disp, snippet = std::move(snippet), pgen]() {
+          FileChooserApp* self = disp->owner.data();
+          if (!self || self->m_previewGen.load(std::memory_order_acquire) != pgen) return;
+          if (self->m_previewText) self->m_previewText->setText(snippet);
+        });
+      }).detach();
     }
   }
 }

@@ -80,7 +80,7 @@ target_include_directories(tst_files_facade PRIVATE
   "${CMAKE_SOURCE_DIR}/src"
   "${CMAKE_SOURCE_DIR}/core"
 )
-target_link_libraries(tst_files_facade PRIVATE lerp-files-core Qt6::Core)
+target_link_libraries(tst_files_facade PRIVATE lerp-files-core Lerp::Kit Qt6::Core)
 target_compile_options(tst_files_facade PRIVATE -Wall -Wextra -UNDEBUG -O2)
 add_test(NAME files_facade COMMAND tst_files_facade)
 set_tests_properties(files_facade PROPERTIES

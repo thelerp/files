@@ -157,17 +157,22 @@ FileChooserApp::FileChooserApp(int argc, char* argv[], bool pluginMode)
   buildBody();
   installShortcuts();
 
+  m_thumbScheduler.init(this, [this]() {
+    refreshViews();
+    if (m_previewOpen) updatePreview();
+  });
+
   m_dirSession = std::make_unique<luciole::DirectorySession>();
   m_dirSession->setChangedCallback([this]() {
     if (!m_dirSession) return;
     const auto& snap = m_dirSession->snapshot();
     if (snap.status != luciole::DirectoryStatus::Ready && !snap.incrementalResults) return;
-    m_allEntries = FileEngine::toFileEntries(snap.entries, m_showHidden);
-    applyFilterAndSort();
-    if (!m_pendingSelectPath.isEmpty()) {
-      const QString want = std::exchange(m_pendingSelectPath, {});
-      selectByPath(want, true, /*manual=*/false);
+    if (m_snapTracker.isMetadataOnlyUpdate(snap)) {
+      m_snapTracker.metadataLoading = snap.metadataLoading;
+      return;
     }
+    m_snapTracker.metadataLoading = snap.metadataLoading;
+    scheduleDirectoryProjection(snap);
   });
 
   navigateTo(m_spec.currentFolder, true);
@@ -190,10 +195,12 @@ FileChooserApp::~FileChooserApp() {
     m_dirSession->setChangedCallback({});
     m_dirSession->cancel();
   }
+  m_thumbScheduler.reset();
   m_disp->shutdown();
-  ThumbnailPool::instance().cancelFor(this);
   m_volWatcher.reset();
   m_scanGen.fetch_add(1, std::memory_order_release);
+  m_projectionGen.fetch_add(1, std::memory_order_release);
+  m_previewGen.fetch_add(1, std::memory_order_release);
   if (!m_pluginMode) {
     delete m_win;
     m_win = nullptr;
@@ -564,10 +571,55 @@ void FileChooserApp::goUp() {
 
 void FileChooserApp::reloadCurrentDir() {
   m_scanGen.fetch_add(1, std::memory_order_acq_rel);
-  ThumbnailPool::instance().cancelFor(this);
+  m_projectionGen.fetch_add(1, std::memory_order_acq_rel);
+  m_thumbScheduler.reset();
+  m_snapTracker.reset();
   if (m_dirSession) {
     m_dirSession->open(FileEngine::locationFromPathOrUri(m_currentDir));
   }
+}
+
+void FileChooserApp::scheduleDirectoryProjection(const luciole::DirectorySnapshot& snap) {
+  const std::uint64_t projGen = m_projectionGen.fetch_add(1, std::memory_order_acq_rel) + 1;
+  const bool showHidden = m_showHidden;
+  const bool isReady = (snap.status == luciole::DirectoryStatus::Ready);
+  const std::uint64_t snapGen = snap.generation;
+  const std::size_t snapCount = snap.entries.size();
+
+  auto commit = [this, isReady, snapGen, snapCount](QVector<FileEntry> converted) {
+    m_snapTracker.record(snapGen, isReady, snapCount, false);
+    m_allEntries = std::move(converted);
+    applyFilterAndSort();
+    if (isReady && !m_pendingSelectPath.isEmpty()) {
+      const QString want = std::exchange(m_pendingSelectPath, {});
+      selectByPath(want, true, /*manual=*/false);
+    }
+  };
+
+  if (snapCount <= 512) {
+    commit(FileEngine::toFileEntries(snap.entries, showHidden));
+    return;
+  }
+
+  luciole::DirectoryEntries immutableEntries = snap.entries;
+  auto disp = m_disp;
+  std::thread([disp, immutableEntries = std::move(immutableEntries), showHidden, isReady, snapGen, snapCount, projGen]() mutable {
+    if (!disp->alive.load(std::memory_order_acquire)) return;
+    QVector<FileEntry> converted = FileEngine::toFileEntries(immutableEntries, showHidden);
+    UiDispatcher<FileChooserApp>::post(
+        disp,
+        [disp, converted = std::move(converted), isReady, snapGen, snapCount, projGen]() mutable {
+          FileChooserApp* self = disp->owner.data();
+          if (!self || self->m_projectionGen.load(std::memory_order_acquire) != projGen) return;
+          self->m_snapTracker.record(snapGen, isReady, snapCount, false);
+          self->m_allEntries = std::move(converted);
+          self->applyFilterAndSort();
+          if (isReady && !self->m_pendingSelectPath.isEmpty()) {
+            const QString want = std::exchange(self->m_pendingSelectPath, {});
+            self->selectByPath(want, true, /*manual=*/false);
+          }
+        });
+  }).detach();
 }
 
 bool FileChooserApp::matchesActiveFilter(const lerp::files::FileEntry& e) const {
@@ -592,32 +644,8 @@ bool FileChooserApp::matchesActiveFilter(const lerp::files::FileEntry& e) const 
   return false;
 }
 
-void FileChooserApp::applyFilterAndSort() {
-  m_filtered.clear();
-  m_filtered.reserve(static_cast<std::size_t>(m_allEntries.size()));
-  const QString q = m_searchQuery;
-
-  for (const auto& e : m_allEntries) {
-    if (!q.isEmpty() && !e.name.contains(q, Qt::CaseInsensitive)) continue;
-    if (!matchesActiveFilter(e)) continue;
-    m_filtered.push_back(e);
-  }
-
-  std::sort(m_filtered.begin(), m_filtered.end(), [this](const lerp::files::FileEntry& a, const lerp::files::FileEntry& b) {
-    if (m_foldersFirst && a.isDir != b.isDir) return a.isDir;
-    int cmp = 0;
-    switch (m_sortKey) {
-      case SortKey::Name: cmp = naturalCompare(a.name, b.name); break;
-      case SortKey::Type:
-        if (a.isDir != b.isDir) cmp = a.isDir ? -1 : 1;
-        else cmp = naturalCompare(a.mimeType, b.mimeType);
-        break;
-      case SortKey::Size: cmp = (a.sizeBytes < b.sizeBytes) ? -1 : (a.sizeBytes > b.sizeBytes ? 1 : 0); break;
-      case SortKey::Modified: cmp = (a.modifiedMs < b.modifiedMs) ? -1 : (a.modifiedMs > b.modifiedMs ? 1 : 0); break;
-    }
-    if (cmp == 0) cmp = naturalCompare(a.name, b.name);
-    return m_sortAsc ? (cmp < 0) : (cmp > 0);
-  });
+void FileChooserApp::applyFilteredEntries(std::vector<lerp::files::FileEntry> filtered) {
+  m_filtered = std::move(filtered);
 
   const int cnt = static_cast<int>(m_filtered.size());
   if (cnt == 0) {
@@ -638,6 +666,28 @@ void FileChooserApp::applyFilterAndSort() {
   m_gridView->setCount(cnt);
   syncAcceptState();
   updatePreview();
+}
+
+void FileChooserApp::applyFilterAndSort() {
+  QVector<lerp::files::FileEntry> matched;
+  matched.reserve(m_allEntries.size());
+  const QString q = m_searchQuery;
+
+  for (const auto& e : m_allEntries) {
+    if (!q.isEmpty() && !e.name.contains(q, Qt::CaseInsensitive)) continue;
+    if (!matchesActiveFilter(e)) continue;
+    matched.append(e);
+  }
+
+  const std::vector<int> order = computeFilteredSortedIndices(
+      matched, QString(), m_sortKey, m_sortAsc, m_foldersFirst, false);
+
+  std::vector<lerp::files::FileEntry> sorted;
+  sorted.reserve(order.size());
+  for (int idx : order) {
+    sorted.push_back(std::move(matched[idx]));
+  }
+  applyFilteredEntries(std::move(sorted));
 }
 
 void FileChooserApp::onItemClicked(int index, Qt::KeyboardModifiers mods) {

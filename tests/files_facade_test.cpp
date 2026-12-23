@@ -1,4 +1,5 @@
 #include "FileEngine.hpp"
+#include "FilesShared.hpp"
 #include "FileTypes.h"
 
 #include <QCoreApplication>
@@ -7,11 +8,14 @@
 #include <QFile>
 #include <QTemporaryDir>
 
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 
 using namespace lerp::files;
 
@@ -150,6 +154,114 @@ int main(int argc, char** argv) {
   assert(listed.size() >= 3);
   session.setChangedCallback({});
   session.cancel();
+
+  // 3. Large media directory (10,000 recordings) stress test:
+  //    Verifies fast shared-folder FileEngine::toFileEntries() conversion + precomputed-key sorting
+  //    (both eager and catalogue mode) plus dangling symlink safety without synchronous stat().
+  {
+    QTemporaryDir hugeTmp;
+    assert(hugeTmp.isValid());
+    const QString hugeDir = hugeTmp.path();
+    const QByteArray dirEnc = QFile::encodeName(hugeDir);
+    const int dirfd = ::open(dirEnc.constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    assert(dirfd >= 0);
+    constexpr int kHugeCount = 10000;
+    for (int i = 0; i < kHugeCount; ++i) {
+      char fname[64];
+      std::snprintf(fname, sizeof(fname), "recording-%05d.mp4", i);
+      const int fd = ::openat(dirfd, fname, O_CREAT | O_WRONLY | O_CLOEXEC, 0644);
+      assert(fd >= 0);
+      ::close(fd);
+    }
+    assert(::symlinkat("does-not-exist.mp4", dirfd, "dangling-link.mp4") == 0);
+    ::close(dirfd);
+
+    // Eager mode (Modified/Size/Type sorts)
+    luciole::DirectorySession eagerSession;
+    bool eagerReady = false;
+    eagerSession.setChangedCallback([&]() {
+      if (eagerSession.snapshot().status == luciole::DirectoryStatus::Ready) eagerReady = true;
+    });
+    QElapsedTimer t;
+    t.start();
+    eagerSession.open(FileEngine::locationFromLocalPath(hugeDir));
+    pumpUntil([&] { return eagerReady; }, 10000);
+    const qint64 listMs = t.elapsed();
+
+    t.restart();
+    const QVector<FileEntry> converted = FileEngine::toFileEntries(eagerSession.snapshot().entries, false);
+    const qint64 convertMs = t.elapsed();
+    assert(converted.size() == kHugeCount + 1);
+
+    t.restart();
+    const auto byMod = computeFilteredSortedIndices(converted, {}, EntrySortKey::Modified, false, false);
+    const auto byName = computeFilteredSortedIndices(converted, {}, EntrySortKey::Name, true, false);
+    const auto bySize = computeFilteredSortedIndices(converted, {}, EntrySortKey::Size, false, false);
+    const auto byType = computeFilteredSortedIndices(converted, {}, EntrySortKey::Type, true, false);
+    const qint64 sortMs = t.elapsed();
+    assert(static_cast<int>(byMod.size()) == kHugeCount + 1);
+    assert(static_cast<int>(byName.size()) == kHugeCount + 1);
+    assert(static_cast<int>(bySize.size()) == kHugeCount + 1);
+    assert(static_cast<int>(byType.size()) == kHugeCount + 1);
+    assert(converted[byName.front()].name == QStringLiteral("dangling-link.mp4"));
+    assert(converted[byName.back()].name == QStringLiteral("recording-09999.mp4"));
+    // Ensure conversion + all 4 sorts on 10,000 entries stay snappy (never multi-second hang)
+    assert(convertMs < 2000);
+    assert(sortMs < 4000);
+    eagerSession.setChangedCallback({});
+    eagerSession.cancel();
+
+    // Catalogue mode (Name sort on huge dirs)
+    luciole::DirectorySession catSession;
+    catSession.setCatalogueEnabled(true);
+    bool catReady = false;
+    catSession.setChangedCallback([&]() {
+      if (catSession.snapshot().status == luciole::DirectoryStatus::Ready) catReady = true;
+    });
+    t.restart();
+    catSession.open(FileEngine::locationFromLocalPath(hugeDir));
+    pumpUntil([&] { return catReady; }, 10000);
+    const qint64 catListMs = t.elapsed();
+    assert(catSession.snapshot().entries.isCatalogue());
+    const QVector<FileEntry> catConverted = FileEngine::toFileEntries(catSession.snapshot().entries, false);
+    assert(catConverted.size() == kHugeCount + 1);
+    catSession.setChangedCallback({});
+    catSession.cancel();
+
+    std::printf("huge_dir_stress (10k mp4s): eager_list=%lldms, cat_list=%lldms, convert=%lldms, 4x_sort=%lldms\n",
+                static_cast<long long>(listMs), static_cast<long long>(catListMs),
+                static_cast<long long>(convertMs), static_cast<long long>(sortMs));
+  }
+
+  // 4. ThumbnailScheduler deduplication, cap, and active-write cool-off checks
+  {
+    QObject scope;
+    int refreshes = 0;
+    ThumbnailScheduler sched;
+    sched.init(&scope, [&]() { ++refreshes; });
+
+    // Recently-modified file (< 3s old) must be deferred rather than queued immediately
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    sched.request(root + QStringLiteral("/active-recording.mp4"), 256, false, nowMs);
+    assert(sched.pendingCount() == 0);
+
+    // Repeated requests for the same path deduplicate to a single pending entry
+    const QString oldPath = root + QStringLiteral("/settled.png");
+    sched.request(oldPath, 256, false, nowMs - 10000);
+    sched.request(oldPath, 256, false, nowMs - 10000);
+    sched.request(oldPath, 256, false, nowMs - 10000);
+    assert(sched.pendingCount() == 1);
+    assert(sched.isPending(oldPath));
+
+    // Normal requests stay bounded at kMaxPending
+    for (int i = 0; i < 80; ++i) {
+      sched.request(root + QStringLiteral("/item-%1.png").arg(i), 256, false, nowMs - 10000);
+    }
+    assert(sched.pendingCount() <= ThumbnailScheduler::kMaxPending);
+
+    sched.reset();
+    assert(sched.pendingCount() == 0);
+  }
 
   // Multi-job activity tracking & cleanup
   const auto activities = engine.jobActivities();
