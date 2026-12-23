@@ -1934,6 +1934,53 @@ namespace {
     pump.until([&quietEnd] { return std::chrono::steady_clock::now() >= quietEnd; });
     TEST_CHECK(session.snapshot().generation == stableGen);
   }
+
+  // Simulates an actively-written recording inside a large directory (> 512 entries):
+  // repeated content writes must coalesce and patch the single child in place without
+  // invalidating/rescanning the entire directory or dropping back to Loading.
+  void testLargeDirectorySingleFileEditPatchesInPlace(Pump& pump) {
+    Fixture fixture;
+    const int dirfd = ::open(fixture.path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    TEST_CHECK(dirfd >= 0);
+    for (int i = 0; i < 640; ++i) {
+      const auto name = std::format("recording-{:04d}.mp4", i);
+      const int fd = ::openat(dirfd, name.c_str(), O_CREAT | O_WRONLY | O_CLOEXEC, 0644);
+      TEST_CHECK(fd >= 0);
+      const char payload[] = "mp4";
+      TEST_CHECK(::write(fd, payload, 3) == 3);
+      ::close(fd);
+    }
+    ::close(dirfd);
+
+    DirectorySession session;
+    session.open(fixture.location());
+    ready(pump, session);
+    TEST_CHECK(session.snapshot().entries.size() == 640);
+    const auto recId = entry(session, "recording-0000.mp4").id;
+    const auto peerId = entry(session, "recording-0639.mp4").id;
+    TEST_CHECK(entry(session, "recording-0000.mp4").size == 3);
+
+    bool droppedToLoading = false;
+    session.setChangedCallback([&] {
+      if (session.snapshot().status == DirectoryStatus::Loading) {
+        droppedToLoading = true;
+      }
+    });
+
+    // Rapid burst of writes to a single recording file
+    for (int chunk = 0; chunk < 4; ++chunk) {
+      std::ofstream out(fixture.path / "recording-0000.mp4", std::ios::binary | std::ios::app);
+      out << "1234567890";
+      out.flush();
+      pump.once();
+    }
+
+    pump.until([&] { return entry(session, "recording-0000.mp4").size == 43; });
+    TEST_CHECK(!droppedToLoading);
+    TEST_CHECK(entry(session, "recording-0000.mp4").id == recId);
+    TEST_CHECK(entry(session, "recording-0639.mp4").id == peerId);
+    session.setChangedCallback({});
+  }
 } // namespace
 
 int main() {
@@ -1986,6 +2033,7 @@ int main() {
     testDeferredSniffing(pump);
     testBrowseCatalogue(pump);
     testCatalogueContinuity();
+    testLargeDirectorySingleFileEditPatchesInPlace(pump);
     std::println("directory session checks passed");
     return 0;
   } catch (const std::exception& error) {

@@ -3,6 +3,7 @@
 #include "fs/gio_interop.h"
 
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
@@ -23,27 +24,86 @@
 
 namespace {
   constexpr std::uint32_t kFuse = 0x65735546;
+  constexpr std::size_t kNativeBatchMinEntries = 512;
+  constexpr std::chrono::milliseconds kNativeBatchInitialInterval{150};
+  constexpr std::chrono::milliseconds kNativeBatchMaxInterval{1000};
+
+  // Single-dot extensions with no filename-prefix globs in shared-mime-info.
+  // Caching g_content_type_guess() by exact extension avoids tens of thousands of
+  // redundant GLib glob scans when opening massive media/document directories.
+  std::optional<std::string_view> cacheableSimpleExtension(const char* name) noexcept {
+    if (name == nullptr || name[0] == '\0' || name[0] == '.') {
+      return std::nullopt;
+    }
+    const std::string_view sv(name);
+    const std::size_t firstDot = sv.find('.');
+    if (firstDot == std::string_view::npos || firstDot == 0 || firstDot + 1 >= sv.size()) {
+      return std::nullopt;
+    }
+    if (sv.find('.', firstDot + 1) != std::string_view::npos) {
+      return std::nullopt;
+    }
+    const std::string_view ext = sv.substr(firstDot + 1);
+    if (ext.size() < 2 || ext.size() > 8) {
+      return std::nullopt;
+    }
+    for (const char ch : ext) {
+      const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9');
+      if (!ok) {
+        return std::nullopt;
+      }
+    }
+    // Skip compression/compound-capable extensions that can interact with multi-dot globs.
+    if (ext == "gz" || ext == "bz2" || ext == "xz" || ext == "zst" || ext == "lz4" || ext == "lz" || ext == "tar"
+        || ext == "in" || ext == "am" || ext == "ac" || ext == "bak" || ext == "old" || ext == "tmp") {
+      return std::nullopt;
+    }
+    return ext;
+  }
+
+  struct GuessCacheEntry {
+    std::string type;
+    bool uncertain = false;
+  };
 
   bool prepareCatalogueIcons(luciole::BrowseCatalogue& catalogue, GCancellable* cancellable) {
     luciole::FileIconPool icons;
     std::unordered_map<std::string, std::uint32_t> types;
+    std::unordered_map<std::string, std::uint32_t> extIcons;
     catalogue.icons.push_back(luciole::localFileIcon());
     catalogue.iconIndices.reserve(catalogue.items.size());
+
+    const auto iconForName = [&](const char* rawName) -> std::uint32_t {
+      const luciole::GString type(g_content_type_guess(rawName, nullptr, 0, nullptr));
+      if (!type) {
+        return 0;
+      }
+      const auto [found, inserted] =
+          types.try_emplace(type.get(), static_cast<std::uint32_t>(catalogue.icons.size()));
+      if (inserted) {
+        // A null name keeps launcher artwork and file contents behind the ordinary detailed-facts query.
+        catalogue.icons.push_back(icons.getLocal(nullptr, G_FILE_TYPE_REGULAR, type.get(), *catalogue.folder));
+      }
+      return found->second;
+    };
+
     for (const auto& item : catalogue.items) {
       if (g_cancellable_is_cancelled(cancellable)) {
         return false;
       }
       std::uint32_t index = 0;
       if (item.type == luciole::FileType::Regular && !item.symlink) {
-        const luciole::GString type(g_content_type_guess(catalogue.names.c_str() + item.offset, nullptr, 0, nullptr));
-        if (type) {
-          const auto [found, inserted] =
-              types.try_emplace(type.get(), static_cast<std::uint32_t>(catalogue.icons.size()));
-          if (inserted) {
-            // A null name keeps launcher artwork and file contents behind the ordinary detailed-facts query.
-            catalogue.icons.push_back(icons.getLocal(nullptr, G_FILE_TYPE_REGULAR, type.get(), *catalogue.folder));
+        const char* rawName = catalogue.names.c_str() + item.offset;
+        if (const auto ext = cacheableSimpleExtension(rawName)) {
+          const std::string extKey(*ext);
+          if (const auto cached = extIcons.find(extKey); cached != extIcons.end()) {
+            index = cached->second;
+          } else {
+            index = iconForName(rawName);
+            extIcons.emplace(extKey, index);
           }
-          index = found->second;
+        } else {
+          index = iconForName(rawName);
         }
       }
       catalogue.iconIndices.push_back(index);
@@ -155,7 +215,10 @@ namespace {
   }
 
   // The name-based type; `uncertain` is set when GIO would sniff the contents instead.
-  std::string contentType(const struct statx& info, const char* name, bool& uncertain) {
+  std::string contentType(
+      const struct statx& info, const char* name, bool& uncertain,
+      std::unordered_map<std::string, GuessCacheEntry>& guessCache
+  ) {
     uncertain = false;
     const auto mode = info.stx_mode;
     if (S_ISLNK(mode)) {
@@ -179,10 +242,23 @@ namespace {
     if (S_ISSOCK(mode)) {
       return "inode/socket";
     }
-    gboolean guessUncertain = FALSE;
-    const luciole::GString guess(g_content_type_guess(name, nullptr, 0, &guessUncertain));
-    uncertain = guessUncertain != FALSE;
-    return guess ? guess.get() : "";
+    const auto guessFromName = [&]() -> GuessCacheEntry {
+      gboolean guessUncertain = FALSE;
+      const luciole::GString guess(g_content_type_guess(name, nullptr, 0, &guessUncertain));
+      return {.type = guess ? guess.get() : "", .uncertain = guessUncertain != FALSE};
+    };
+    if (const auto ext = cacheableSimpleExtension(name)) {
+      const std::string extKey(*ext);
+      const auto [it, inserted] = guessCache.try_emplace(extKey);
+      if (inserted) {
+        it->second = guessFromName();
+      }
+      uncertain = it->second.uncertain;
+      return it->second.type;
+    }
+    auto entry = guessFromName();
+    uncertain = entry.uncertain;
+    return entry.type;
   }
 
   GFileType gioFileType(std::uint16_t mode) {
@@ -269,8 +345,10 @@ std::unordered_set<std::string> luciole::readHiddenNames(int folder) {
   return names;
 }
 
-luciole::NativeListing
-luciole::listNativeFolder(const std::string& path, std::size_t entryLimit, GCancellable* cancellable, bool catalogue) {
+luciole::NativeListing luciole::listNativeFolder(
+    const std::string& path, std::size_t entryLimit, GCancellable* cancellable, bool catalogue,
+    std::function<void(std::vector<DirectoryEntry>)> onBatch
+) {
   NativeListing result;
   const int fd = ::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   if (fd < 0) {
@@ -321,6 +399,10 @@ luciole::listNativeFolder(const std::string& path, std::size_t entryLimit, GCanc
   const auto hidden = readHiddenNames(fd);
   Names names;
   FileIconPool icons;
+  std::unordered_map<std::string, GuessCacheEntry> guessCache;
+  auto batchStarted = std::chrono::steady_clock::now();
+  auto batchInterval = kNativeBatchInitialInterval;
+  std::size_t batchCursor = 0;
   if (!catalogue) {
     icons.setLocalFolder(path.c_str());
   }
@@ -347,8 +429,22 @@ luciole::listNativeFolder(const std::string& path, std::size_t entryLimit, GCanc
       | STATX_BLOCKS;
 
   for (std::size_t count = 0;; ++count) {
-    if (count % 256 == 0 && g_cancellable_is_cancelled(cancellable) != FALSE) {
-      return {};
+    if (count % 256 == 0) {
+      if (g_cancellable_is_cancelled(cancellable) != FALSE) {
+        return {};
+      }
+      if (!catalogue && onBatch && result.entries.size() - batchCursor >= kNativeBatchMinEntries) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - batchStarted >= batchInterval) {
+          std::vector<DirectoryEntry> slice(
+              result.entries.begin() + static_cast<std::ptrdiff_t>(batchCursor), result.entries.end()
+          );
+          batchCursor = result.entries.size();
+          batchStarted = now;
+          batchInterval = std::min(batchInterval * 2, kNativeBatchMaxInterval);
+          onBatch(std::move(slice));
+        }
+      }
     }
     errno = 0;
     const dirent* item = ::readdir(dir.get());
@@ -424,7 +520,7 @@ luciole::listNativeFolder(const std::string& path, std::size_t entryLimit, GCanc
     const bool writable = folder.writable
         && (!folder.sticky || folder.user == info.stx_uid || folder.user == folder.owner || folder.user == 0);
     bool uncertain = false;
-    const auto type = contentType(info, name, uncertain);
+    const auto type = contentType(info, name, uncertain, guessCache);
     DirectoryEntry entry{
         .id = 0,
         .place = EntryPlace::inFolder(folderLocation),

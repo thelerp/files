@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <gio/gio.h>
 #include <optional>
 #include <span>
@@ -49,8 +50,10 @@ namespace luciole {
   // Network filesystems use the browse catalogue above 64 entries when dirent kinds are present, and otherwise report
   // unsupported with `network = true` so GIO enumerates them without deferred main-thread access checks. Unreadable
   // entries, non-network FUSE filesystems, and other failures report unsupported. A cancelled listing is empty.
-  NativeListing
-  listNativeFolder(const std::string& path, std::size_t entryLimit, GCancellable* cancellable, bool catalogue = false);
+  NativeListing listNativeFolder(
+      const std::string& path, std::size_t entryLimit, GCancellable* cancellable, bool catalogue = false,
+      std::function<void(std::vector<DirectoryEntry>)> onBatch = {}
+  );
   // GLib's read_hidden_file: the names listed one per line in the folder's .hidden file, which GIO also hides.
   std::unordered_set<std::string> readHiddenNames(int folder);
   struct CatalogueValidation {
