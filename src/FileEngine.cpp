@@ -25,7 +25,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <ctime>
 #include <filesystem>
+#include <unordered_map>
 #include <utility>
 
 namespace lerp::files {
@@ -288,25 +291,102 @@ std::optional<luciole::ArchiveFormat> FileEngine::archiveFormatForName(const QSt
   return std::nullopt;
 }
 
-FileEntry FileEngine::toFileEntry(const luciole::DirectoryEntry& src) {
-  FileEntry e;
-  e.name = QString::fromStdString(src.displayName());
-  const luciole::Location navLoc = src.recentTarget() ? *src.recentTarget()
-                                                      : (src.isFolderLink() ? src.navigationLocation() : src.location());
-  const luciole::Location opLoc = src.location();
+namespace {
 
-  if (opLoc.isTrash()) {
-    e.trashUri = QString::fromStdString(opLoc.uri());
-    e.path = localPathFromLocation(opLoc);
-    if (const auto* ti = src.trash(); ti && ti->original) {
-      e.origPath = displayPathFromLocation(*ti->original);
-    }
+QString extractLowerSuffix(const QString& name) {
+  const qsizetype dot = name.lastIndexOf(QLatin1Char('.'));
+  if (dot <= 0 || dot + 1 >= name.size()) return {};
+  return name.mid(dot + 1).toLower();
+}
+
+QString formatModifiedFast(std::uint64_t seconds) {
+  if (seconds == 0) return QStringLiteral("—");
+  const auto t = static_cast<std::time_t>(seconds);
+  struct tm localTm {};
+  if (::localtime_r(&t, &localTm) == nullptr) {
+    return formatModified(QDateTime::fromSecsSinceEpoch(static_cast<qint64>(seconds)));
+  }
+  char buf[32];
+  const int len = std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d",
+                                localTm.tm_year + 1900, localTm.tm_mon + 1, localTm.tm_mday,
+                                localTm.tm_hour, localTm.tm_min);
+  if (len <= 0) return QStringLiteral("—");
+  return QString::fromLatin1(buf, len);
+}
+
+QString mimeForExtensionCached(const QString& name, const QString& lowSuffix) {
+  if (lowSuffix.isEmpty()) return QStringLiteral("application/octet-stream");
+  thread_local QMimeDatabase mimeDb;
+  thread_local std::unordered_map<std::string, QString> cache;
+  const std::string key = lowSuffix.toStdString();
+  if (const auto it = cache.find(key); it != cache.end()) {
+    return it->second;
+  }
+  const QString mime = mimeDb.mimeTypeForFile(name, QMimeDatabase::MatchExtension).name();
+  if (cache.size() >= 1024) cache.clear();
+  cache.emplace(key, mime);
+  return mime;
+}
+
+struct SharedNativeFolder {
+  const luciole::Location* ptr = nullptr;
+  QString folderPath;
+  QString folderPrefix;
+  bool fastNative = false;
+};
+
+SharedNativeFolder resolveSharedFolder(const luciole::Location* folder) {
+  SharedNativeFolder out;
+  out.ptr = folder;
+  if (!folder || folder->isTrash() || folder->isRecent() || folder->isNetworkDiscovery()) {
+    return out;
+  }
+  if (const auto np = folder->nativePath()) {
+    out.folderPath = QFile::decodeName(QByteArray(np->data(), static_cast<qsizetype>(np->size())));
+    out.folderPrefix = out.folderPath.endsWith(QLatin1Char('/'))
+        ? out.folderPath
+        : (out.folderPath + QLatin1Char('/'));
+    out.fastNative = true;
+  }
+  return out;
+}
+
+FileEntry buildFileEntry(const luciole::DirectoryEntry& src, const SharedNativeFolder* sharedFolder) {
+  FileEntry e;
+  const std::string& disp = src.displayName();
+  e.name = QString::fromUtf8(disp.data(), static_cast<qsizetype>(disp.size()));
+
+  const bool useFastNative = sharedFolder && sharedFolder->fastNative &&
+                             src.place.folder() == sharedFolder->ptr &&
+                             !src.recentTarget() &&
+                             !(src.type == luciole::FileType::Shortcut && src.shortcutTarget() != nullptr);
+
+  bool isNative = false;
+  if (useFastNative) {
+    isNative = true;
+    e.path = sharedFolder->folderPrefix +
+             QFile::decodeName(QByteArray(src.name.data(), static_cast<qsizetype>(src.name.size())));
+    e.origPath = src.parentDisplayName().empty()
+        ? sharedFolder->folderPath
+        : QString::fromStdString(src.parentDisplayName());
   } else {
-    e.path = localPathFromLocation(navLoc);
-    if (!src.parentDisplayName().empty()) {
-      e.origPath = QString::fromStdString(src.parentDisplayName());
-    } else if (auto par = navLoc.parent()) {
-      e.origPath = displayPathFromLocation(*par);
+    const luciole::Location opLoc = src.location();
+    const luciole::Location navLoc = src.recentTarget() ? *src.recentTarget()
+                                                        : (src.isFolderLink() ? src.navigationLocation() : opLoc);
+    isNative = navLoc.isNative();
+    if (opLoc.isTrash()) {
+      e.trashUri = QString::fromStdString(opLoc.uri());
+      e.path = FileEngine::localPathFromLocation(opLoc);
+      if (const auto* ti = src.trash(); ti && ti->original) {
+        e.origPath = FileEngine::displayPathFromLocation(*ti->original);
+      }
+    } else {
+      e.path = FileEngine::localPathFromLocation(navLoc);
+      if (!src.parentDisplayName().empty()) {
+        e.origPath = QString::fromStdString(src.parentDisplayName());
+      } else if (auto par = navLoc.parent()) {
+        e.origPath = FileEngine::displayPathFromLocation(*par);
+      }
     }
   }
 
@@ -315,71 +395,86 @@ FileEntry FileEngine::toFileEntry(const luciole::DirectoryEntry& src) {
             (src.type == luciole::FileType::Mountable);
   e.isHidden = src.hidden;
   e.isExecutable = !e.isDir && src.access.execute.value_or(false);
-  if (src.symlink && navLoc.isNative()) {
-    if (auto np = navLoc.nativePath()) {
-      struct stat st{};
-      if (::stat(np->c_str(), &st) != 0) e.isBrokenSymlink = true;
-    }
-  }
+  // Never perform synchronous ::stat() on symlinks during directory listing conversion;
+  // broken-link state is checked lazily when activating or inspecting an individual entry.
 
   e.sizeBytes = (!e.isDir && src.size) ? static_cast<qint64>(*src.size) : 0;
   e.modifiedMs = src.modifiedSeconds ? static_cast<qint64>(*src.modifiedSeconds) * 1000LL : 0;
-  e.modifiedText = e.modifiedMs > 0 ? formatModified(QDateTime::fromMSecsSinceEpoch(e.modifiedMs))
-                                    : QStringLiteral("—");
+  e.modifiedText = src.modifiedSeconds ? formatModifiedFast(*src.modifiedSeconds) : QStringLiteral("—");
 
-  const QString lowSuffix = QFileInfo(e.name).suffix().toLower();
+  const QString lowSuffix = e.isDir ? QString() : extractLowerSuffix(e.name);
   if (src.contentType && !src.contentType->empty()) {
-    e.mimeType = QString::fromStdString(*src.contentType);
+    e.mimeType = QString::fromUtf8(src.contentType->data(), static_cast<qsizetype>(src.contentType->size()));
   } else if (e.isDir) {
     e.mimeType = QStringLiteral("inode/directory");
-  } else if (!lowSuffix.isEmpty()) {
-    static QMimeDatabase mimeDb;
-    e.mimeType = mimeDb.mimeTypeForFile(e.name, QMimeDatabase::MatchExtension).name();
   } else {
-    e.mimeType = QStringLiteral("application/octet-stream");
+    e.mimeType = mimeForExtensionCached(e.name, lowSuffix);
   }
 
   if (src.icon && !src.icon->names.empty()) {
-    e.iconName = QString::fromStdString(src.icon->names.front());
+    const std::string& front = src.icon->names.front();
+    e.iconName = QString::fromUtf8(front.data(), static_cast<qsizetype>(front.size()));
   } else {
     e.iconName = iconNameForEntry(e.isDir, lowSuffix, e.mimeType);
   }
 
-  e.typeText = e.isBrokenSymlink
-      ? QStringLiteral("Broken link")
-      : (src.type == luciole::FileType::Mountable
-             ? QStringLiteral("Network Share")
-             : typeTextForEntry(e.isDir, e.isSymlink, lowSuffix, e.mimeType));
+  e.typeText = src.type == luciole::FileType::Mountable
+      ? QStringLiteral("Network Share")
+      : typeTextForEntry(e.isDir, e.isSymlink, lowSuffix, e.mimeType);
   e.sizeText = e.isDir ? QStringLiteral("—") : formatBytes(e.sizeBytes);
-  e.hasThumb = !e.isDir && !e.isBrokenSymlink && navLoc.isNative() && isThumbnailableSuffix(lowSuffix);
+  e.hasThumb = !e.isDir && isNative && isThumbnailableSuffix(lowSuffix);
   return e;
+}
+
+} // namespace
+
+FileEntry FileEngine::toFileEntry(const luciole::DirectoryEntry& src) {
+  return buildFileEntry(src, nullptr);
 }
 
 QVector<FileEntry> FileEngine::toFileEntries(const luciole::DirectoryEntries& entries, bool showHidden) {
   QVector<FileEntry> out;
   const std::size_t n = entries.size();
   out.reserve(static_cast<qsizetype>(n));
+
+  SharedNativeFolder cachedFolder;
+  if (const auto* cat = entries.catalogue(); cat && cat->folder) {
+    cachedFolder = resolveSharedFolder(cat->folder.get());
+  }
+
   for (std::size_t i = 0; i < n; ++i) {
     if (const auto* full = entries.known(i)) {
       if (!showHidden && full->hidden) continue;
-      out.append(toFileEntry(*full));
+      if (const auto* folder = full->place.folder(); folder && folder != cachedFolder.ptr) {
+        cachedFolder = resolveSharedFolder(folder);
+      }
+      out.append(buildFileEntry(*full, &cachedFolder));
     } else {
       const auto brief = entries.brief(i);
       if (!showHidden && brief.hidden) continue;
       FileEntry e;
       e.name = QString::fromUtf8(brief.displayName.data(), static_cast<qsizetype>(brief.displayName.size()));
-      const luciole::Location loc = entries.location(i);
-      e.path = localPathFromLocation(loc);
+      bool isNative = false;
+      if (cachedFolder.fastNative) {
+        isNative = true;
+        e.path = cachedFolder.folderPrefix +
+                 QFile::decodeName(QByteArray(brief.name.data(), static_cast<qsizetype>(brief.name.size())));
+        e.origPath = cachedFolder.folderPath;
+      } else {
+        const luciole::Location loc = entries.location(i);
+        e.path = localPathFromLocation(loc);
+        isNative = loc.isNative();
+      }
       e.isDir = (brief.type == luciole::FileType::Directory) || brief.linksToDirectory;
       e.isSymlink = brief.symlink;
       e.isHidden = brief.hidden;
-      const QString lowSuffix = QFileInfo(e.name).suffix().toLower();
-      e.mimeType = e.isDir ? QStringLiteral("inode/directory") : QStringLiteral("application/octet-stream");
+      const QString lowSuffix = e.isDir ? QString() : extractLowerSuffix(e.name);
+      e.mimeType = e.isDir ? QStringLiteral("inode/directory") : mimeForExtensionCached(e.name, lowSuffix);
       e.iconName = iconNameForEntry(e.isDir, lowSuffix, e.mimeType);
       e.typeText = typeTextForEntry(e.isDir, e.isSymlink, lowSuffix, e.mimeType);
       e.sizeText = QStringLiteral("—");
       e.modifiedText = QStringLiteral("—");
-      e.hasThumb = !e.isDir && loc.isNative() && isThumbnailableSuffix(lowSuffix);
+      e.hasThumb = !e.isDir && isNative && isThumbnailableSuffix(lowSuffix);
       out.append(std::move(e));
     }
   }
