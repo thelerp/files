@@ -1,10 +1,7 @@
-// Pure C++23 Lerp Files (File Manager) on liblerpkit.
-//   Row 1: CSD Toolbar (Sidebar toggle, Back/Forward/Up, Breadcrumbs/Search/Path, View & Menu, Window Controls)
-//   Row 2: Auto-revealing multi-tab bar (shown when 2+ tabs are open)
-//   Body:  Places & GIO Drives sidebar, 52px List / Grid / Miller Columns + Split Pane,
-//          Collapsible Preview pane with clean empty state & Open / Open With... actions
+// File manager application (tabs, Places/GIO sidebar, list/grid/column views, split and preview panes).
 #include "FilesApp.hpp"
 #include "lerp/kit/AppEntry.hpp"
+#include "lerp/kit/UI.hpp"
 
 #include <QDir>
 #include <QEvent>
@@ -26,6 +23,7 @@
 #include <utility>
 
 using namespace lerp::kit;
+namespace T = lerp::kit::Tokens;
 
 namespace lerp::files {
 
@@ -409,284 +407,285 @@ void FilesApp::buildUi() {
   m_win->contentRoot()->addChild(m_split, 1.0);
 
   // Left Places & Drives Sidebar (shared lerp::kit::Sidebar from y=0)
-  m_sidebar = new Sidebar();
-  m_sidebar->setFrosted(true);
-  m_sidebar->setSelectionStyle(SidebarSelectionStyle::Neutral);
-  m_sidebar->setTitleHeader(m_win, QStringLiteral("Files"));
+  ui::Sidebar()
+      .frosted(true)
+      .selectionStyle(SidebarSelectionStyle::Neutral)
+      .titleHeader(m_win, QStringLiteral("Files"))
+      .ref(m_sidebar);
 
   rebuildSidebar();
 
   // Right Pane (opaque WindowBg from y=0): CSD Toolbar + Auto Tab Bar + Workspace
-  auto* rightPane = new FlexItem(FlexDirection::Column);
-  rightPane->setBackground(ColorRole::WindowBg, Tokens::Radius::None);
-
-  auto* navBar = new FlexItem(FlexDirection::Row);
-  navBar->setBackground(ColorRole::WindowBg, Tokens::Radius::None);
-  navBar->setPadding(Tokens::Space::None, Tokens::Space::Md);
-  navBar->setSpacing(Tokens::Space::Sm);
-  navBar->setAlign(FlexAlign::Center);
-  navBar->setFixedHeight(Tokens::ControlSize::Header);
-  m_win->attachDragArea(navBar);
-
-  m_sidebarBtn = makeIconButton(IconId::PanelLeft, [this]() { toggleSidebar(); }, Tokens::ControlSize::Sm, 15.0, ButtonVariant::Ghost);
-  m_sidebarBtn->setRadius(Tokens::Radius::Md);
+  m_sidebarBtn = makeIconButton(IconId::PanelLeft, [this]() { toggleSidebar(); }, T::ControlSize::Sm, 15.0, ButtonVariant::Ghost);
+  m_sidebarBtn->setRadius(T::Radius::Md);
   m_sidebarBtn->setActive(true);
-  navBar->addChild(m_sidebarBtn, 0.0);
+
+  m_backBtn = makeIconButton(IconId::ArrowLeft, [this]() { goBack(); }, T::ControlSize::Sm, 15.0);
+  m_fwdBtn = makeIconButton(IconId::ArrowRight, [this]() { goForward(); }, T::ControlSize::Sm, 15.0);
+  m_upBtn = makeIconButton(IconId::ArrowUp, [this]() { goUp(); }, T::ControlSize::Sm, 15.0);
 
   // 3 Navigation Arrows: Back, Forward, Up (leave directory)
-  auto* navArrows = new FlexItem(FlexDirection::Row);
-  navArrows->setAlign(FlexAlign::Center);
-  navArrows->setSpacing(Tokens::Space::Xxs);
-  m_backBtn = makeIconButton(IconId::ArrowLeft, [this]() { goBack(); }, Tokens::ControlSize::Sm, 15.0);
-  m_fwdBtn = makeIconButton(IconId::ArrowRight, [this]() { goForward(); }, Tokens::ControlSize::Sm, 15.0);
-  m_upBtn = makeIconButton(IconId::ArrowUp, [this]() { goUp(); }, Tokens::ControlSize::Sm, 15.0);
-  navArrows->addChild(m_backBtn, 0.0);
-  navArrows->addChild(m_fwdBtn, 0.0);
-  navArrows->addChild(m_upBtn, 0.0);
-  navBar->addChild(navArrows, 0.0);
+  FlexItem* navArrows = ui::HStack()
+      .align(FlexAlign::Center)
+      .spacing(T::Space::Xxs)
+      .children(m_backBtn, m_fwdBtn, m_upBtn);
 
-  // Unified center bar: [ Breadcrumbs ... ] <-> Inline Search <-> Ctrl+L Path Bar
-  m_crumbBar = new FlexItem(FlexDirection::Row);
-  m_crumbBar->setBackground(ColorRole::Surface, Tokens::Radius::Lg);
-  m_crumbBar->setPadding(Tokens::Space::None, Tokens::Space::Xxs);
-  m_crumbBar->setSpacing(Tokens::Space::Xxs);
-  m_crumbBar->setAlign(FlexAlign::Center);
-  m_crumbBar->setFixedHeight(Tokens::ControlSize::Md);
-
-  m_crumbSegs = new BreadcrumbBar();
-  m_crumbSegs->setBackground(ColorRole::Transparent, Tokens::Radius::None);
-  m_crumbSegs->setPadding(Tokens::Space::None, Tokens::Space::Sm);
-  m_crumbSegs->setFixedHeight(Tokens::ControlSize::Md);
-  m_crumbSegs->setOnCrumbClicked([this](int, const QString& id) { navigateTo(id, true); });
-  m_crumbSegs->setOnDoubleClick([this]() { openPathBar(); });
-  m_crumbBar->addChild(m_crumbSegs, 1.0);
-
-  m_pathMenuBtn = makeIconButton(IconId::MoreHorizontal, [this]() { openCurrentFolderMenu(); }, Tokens::ControlSize::Sm, 15.0, ButtonVariant::Ghost);
-  m_pathMenuBtn->setRadius(Tokens::Radius::concentric(Tokens::Radius::Lg, Tokens::Space::Xxs));
-  m_pathMenuBtn->setFixedWidth(Tokens::ControlSize::Sm + Tokens::Space::Xxs);
-  m_crumbBar->addChild(m_pathMenuBtn, 0.0);
-  navBar->addChild(m_crumbBar, 1.0);
-
-  m_pathField = new TextField();
-  m_pathField->setPlaceholder(QStringLiteral("Enter path (Tab to complete)..."));
-  m_pathField->setLeadingIcon(IconId::Folder);
-  m_pathField->setControlHeight(Tokens::ControlSize::Md);
-  m_pathField->setVisible(false);
-  m_pathField->setOnAccepted([this]() { acceptPathBar(); });
-  m_pathField->setOnKeyPressed([this](int key, Qt::KeyboardModifiers mods) -> bool {
-    if (key == Qt::Key_Escape) {
-      closePathBar();
-      return true;
-    }
-    if (key == Qt::Key_Tab && mods == Qt::NoModifier) {
-      completePathBar();
-      return true;
-    }
-    return false;
-  });
-  navBar->addChild(m_pathField, 1.0);
-
-  m_searchBox = new TextField();
-  m_searchBox->setPlaceholder(QStringLiteral("Search current folder..."));
-  m_searchBox->setLeadingIcon(IconId::Search);
-  m_searchBox->setRadius(Tokens::Radius::Pill);
-  m_searchBox->setCornerCurve(CornerCurve::Circular);
-  m_searchBox->setControlHeight(Tokens::ControlSize::Md);
-  m_searchBox->setVisible(false);
-  m_searchBox->setOnTextChanged([this](const QString& q) {
-    m_filterQuery = q.trimmed();
-    startRecursiveSearchIfNeeded(m_filterQuery);
-    if (!m_filterQuery.isEmpty() && !m_filtered.empty()) {
-      setSingleSelection(0, true);
-    }
-  });
-  m_searchBox->setOnAccepted([this]() {
-    if (!m_filtered.empty()) {
-      const int target = (m_cursorIdx >= 0 && m_cursorIdx < static_cast<int>(m_filtered.size())) ? m_cursorIdx : 0;
-      m_searchBox->clearFocus();
-      activateRow(target);
-    }
-  });
-  m_searchBox->setOnKeyPressed([this](int key, Qt::KeyboardModifiers) -> bool {
-    if (key == Qt::Key_Escape) {
-      clearSearchPreservingSelection();
-      return true;
-    }
-    if (key == Qt::Key_Down && !m_filtered.empty()) {
-      m_searchBox->clearFocus();
-      const int next = (m_cursorIdx >= 0 && m_cursorIdx < static_cast<int>(m_filtered.size())) ? m_cursorIdx : 0;
-      setSingleSelection(next, true);
-      return true;
-    }
-    return false;
-  });
-  navBar->addChild(m_searchBox, 1.0);
-
-  // Right Action Group: mirrors left navArrows (Tokens::Space::Xxs internal spacing, Tokens::Space::Sm outer separation)
-  auto* rightActions = new FlexItem(FlexDirection::Row);
-  rightActions->setAlign(FlexAlign::Center);
-  rightActions->setSpacing(Tokens::Space::Xxs);
+  m_pathMenuBtn = makeIconButton(IconId::MoreHorizontal, [this]() { openCurrentFolderMenu(); }, T::ControlSize::Sm, 15.0, ButtonVariant::Ghost);
+  m_pathMenuBtn->setRadius(T::Radius::concentric(T::Radius::Lg, T::Space::Xxs));
+  m_pathMenuBtn->setFixedWidth(T::ControlSize::Sm + T::Space::Xxs);
 
   m_searchToggleBtn = makeIconButton(IconId::Search, [this]() {
     if (m_searchBarOpen) clearSearchPreservingSelection();
     else openSearchBar({}, true);
-  }, Tokens::ControlSize::Sm, 15.0);
-  rightActions->addChild(m_searchToggleBtn, 0.0);
+  }, T::ControlSize::Sm, 15.0);
 
-  // Unified View Toggle + View/Sort Options Pill: [ View Toggle | ▾ ]
-  m_viewSplitPill = new FlexItem(FlexDirection::Row);
-  m_viewSplitPill->setBackground(ColorRole::Transparent, Tokens::Radius::Lg);
-  m_viewSplitPill->setHoverRole(ColorRole::Surface);
-  m_viewSplitPill->setPadding(Tokens::Space::Xxs, Tokens::Space::Xxs);
-  m_viewSplitPill->setSpacing(Tokens::Space::None);
-  m_viewSplitPill->setAlign(FlexAlign::Center);
-  m_viewSplitPill->setFixedHeight(Tokens::ControlSize::Md);
-
-  constexpr qreal kViewSegR = Tokens::Radius::concentric(Tokens::Radius::Lg, Tokens::Space::Xxs);
+  constexpr qreal kViewSegR = T::Radius::concentric(T::Radius::Lg, T::Space::Xxs);
   m_viewToggleBtn = makeIconButton(IconId::Grid, [this]() {
     setViewMode(m_viewMode == ViewMode::Grid ? ViewMode::List : ViewMode::Grid);
-  }, Tokens::ControlSize::Sm, 15.0, ButtonVariant::Ghost);
+  }, T::ControlSize::Sm, 15.0, ButtonVariant::Ghost);
   m_viewToggleBtn->setRadius(kViewSegR);
-  m_viewToggleBtn->setFixedWidth(Tokens::ControlSize::Sm);
-  m_viewSplitPill->addChild(m_viewToggleBtn, 0.0);
+  m_viewToggleBtn->setFixedWidth(T::ControlSize::Sm);
 
-  auto* splitDiv = new Divider(true);
-  splitDiv->setColorRole(ColorRole::BorderStrong);
-  splitDiv->setImplicitHeight(Tokens::Space::Lg);
-  splitDiv->setHeight(Tokens::Space::Lg);
-  m_viewSplitPill->addChild(splitDiv, 0.0);
-
-  m_viewMenuBtn = makeIconButton(IconId::ChevD, [this]() { openViewOptionsPopover(); }, Tokens::ControlSize::Sm, 13.0, ButtonVariant::Ghost);
+  m_viewMenuBtn = makeIconButton(IconId::ChevD, [this]() { openViewOptionsPopover(); }, T::ControlSize::Sm, 13.0, ButtonVariant::Ghost);
   m_viewMenuBtn->setRadius(kViewSegR);
-  m_viewMenuBtn->setFixedWidth(Tokens::Space::Xl + Tokens::Space::Xxs);
-  m_viewSplitPill->addChild(m_viewMenuBtn, 0.0);
-  rightActions->addChild(m_viewSplitPill, 0.0);
+  m_viewMenuBtn->setFixedWidth(T::Space::Xl + T::Space::Xxs);
 
-  m_menuBtn = makeIconButton(IconId::MoreVertical, [this]() { openOverflowMenu(); }, Tokens::ControlSize::Sm, 15.0);
-  rightActions->addChild(m_menuBtn, 0.0);
+  m_menuBtn = makeIconButton(IconId::MoreVertical, [this]() { openOverflowMenu(); }, T::ControlSize::Sm, 15.0);
 
-  navBar->addChild(rightActions, 0.0);
+  // Right Action Group: mirrors left navArrows (T::Space::Xxs internal spacing, T::Space::Sm outer separation)
+  FlexItem* rightActions = ui::HStack()
+      .align(FlexAlign::Center)
+      .spacing(T::Space::Xxs)
+      .children(
+          m_searchToggleBtn,
+          // Unified View Toggle + View/Sort Options Pill: [ View Toggle | ▾ ]
+          ui::HStack()
+              .ref(m_viewSplitPill)
+              .bg(ColorRole::Transparent, T::Radius::Lg)
+              .hover(ColorRole::Surface)
+              .padding(T::Space::Xxs, T::Space::Xxs)
+              .spacing(T::Space::None)
+              .align(FlexAlign::Center)
+              .fixedHeight(T::ControlSize::Md)
+              .children(
+                  m_viewToggleBtn,
+                  ui::Divider(true)
+                      .color(ColorRole::BorderStrong)
+                      .height(T::Space::Lg),
+                  m_viewMenuBtn),
+          m_menuBtn);
 
-  navBar->addChild(m_win->createWindowControls(), 0.0);
-  rightPane->addChild(navBar, 0.0);
+  m_opPauseBtn = makeIconButton(IconId::Pause, [this]() { togglePauseActiveTransfer(); }, T::Space::Xl, 11.0, ButtonVariant::Ghost);
+  m_opPauseBtn->setRadius(T::Radius::Sm);
+  m_opPauseBtn->setVisibleInLayout(false);
+
+  Button* cancelOpBtn = makeIconButton(IconId::X, [this]() { cancelActiveTransfer(); }, T::Space::Xl, 11.0, ButtonVariant::Ghost);
+  cancelOpBtn->setRadius(T::Radius::Sm);
+
+  FlexItem* mainCanvas = ui::VStack()
+      .also([this](FlexItem* f) {
+        f->setOnDrop(
+            [this](const QList<QUrl>& urls, Qt::DropAction act) {
+              if (isTrashDir()) handleDropToTrash(urls);
+              else handleDroppedUrls(urls, m_currentDir, act);
+            },
+            [this](const QList<QUrl>& urls) {
+              if (isTrashDir()) return !urls.isEmpty();
+              return canDropIntoDir(m_currentDir, urls);
+            });
+      })
+      .children(
+          // Native InlineMessage Trash Banner (revealed automatically when browsing Trash)
+          ui::VStack()
+              .padding(T::Space::None, T::Space::Md)
+              .children(
+                  ui::InlineMessage()
+                      .ref(m_trashBanner)
+                      .tone(MessageTone::Info)
+                      .icon(IconId::Trash)
+                      .title(QStringLiteral("Trash"))
+                      .text(QStringLiteral("Items can be restored or permanently deleted."))
+                      .action(QStringLiteral("Restore Selected"), [this]() { restoreSelectedFromTrash(); })
+                      .action(QStringLiteral("Empty Trash…"), [this]() { confirmEmptyTrash(); })
+                      .visible(false)));
+
+  buildMainViews(mainCanvas);
+
+  // Status Bar: [Left: item/selection summary] [Center: Transfer progress + Cancel] [Right: Free space bar]
+  mainCanvas->addChild(
+      ui::HStack()
+          .padding(T::Space::Xs, T::Space::Md + T::Space::Xxs)
+          .spacing(T::Space::Md)
+          .align(FlexAlign::Center)
+          .fixedHeight(T::ControlSize::Footer)
+          .children(
+              ui::Text()
+                  .ref(m_statusLbl)
+                  .fontSize(T::Type::Caption)
+                  .color(ColorRole::TextMuted)
+                  .elide(TextElide::Right)
+                  .grow(1.0),
+              // Inline Non-Blocking Transfer Progress Bar (click to open full Operations sheet)
+              ui::HStack()
+                  .ref(m_opProgressBox)
+                  .spacing(T::Space::Sm)
+                  .padding(T::Space::Xxs, T::Space::Sm)
+                  .radius(T::Radius::Pill)
+                  .hover(ColorRole::Surface)
+                  .align(FlexAlign::Center)
+                  .visible(false)
+                  .onClick([this]() { openOperationsSheet(); })
+                  .children(
+                      ui::Text()
+                          .ref(m_opProgressLbl)
+                          .fontSize(T::Type::Caption)
+                          .color(ColorRole::Text),
+                      ui::ProgressBar()
+                          .ref(m_opProgressBar)
+                          .barHeight(T::Space::Xs)
+                          .width(96.0)
+                          .color(ColorRole::Accent),
+                      m_opPauseBtn,
+                      cancelOpBtn),
+              // Free Disk Space Readout + Usage Bar
+              ui::HStack()
+                  .ref(m_freeSpaceBox)
+                  .spacing(T::Space::Sm)
+                  .align(FlexAlign::Center)
+                  .children(
+                      ui::Text()
+                          .ref(m_freeSpaceLbl)
+                          .fontSize(T::Type::Caption)
+                          .color(ColorRole::TextMuted),
+                      ui::UsageBar()
+                          .ref(m_freeSpaceBar)
+                          .barHeight(T::Space::Xs)
+                          .fixedWidth(64.0)
+                          .track(ColorRole::SurfaceHigh)
+                          .color(ColorRole::Accent))),
+      0.0);
+
+  FlexItem* rightSheet = ui::HStack()
+      .bg(ColorRole::WindowBg, T::Radius::None)
+      .children(ui::Child(mainCanvas, 1.0));
+
+  buildSplitPane(rightSheet);
+  buildPreviewPane(rightSheet);
+
+  FlexItem* rightPane = ui::VStack()
+      .bg(ColorRole::WindowBg, T::Radius::None)
+      .children(
+          ui::HStack()
+              .bg(ColorRole::WindowBg, T::Radius::None)
+              .padding(T::Space::None, T::Space::Md)
+              .spacing(T::Space::Sm)
+              .align(FlexAlign::Center)
+              .fixedHeight(T::ControlSize::Header)
+              .also([this](FlexItem* f) { m_win->attachDragArea(f); })
+              .children(
+                  m_sidebarBtn,
+                  navArrows,
+                  // Unified center bar: [ Breadcrumbs ... ] <-> Inline Search <-> Ctrl+L Path Bar
+                  ui::HStack()
+                      .ref(m_crumbBar)
+                      .bg(ColorRole::Surface, T::Radius::Lg)
+                      .padding(T::Space::None, T::Space::Xxs)
+                      .spacing(T::Space::Xxs)
+                      .align(FlexAlign::Center)
+                      .fixedHeight(T::ControlSize::Md)
+                      .grow(1.0)
+                      .children(
+                          ui::BreadcrumbBar()
+                              .ref(m_crumbSegs)
+                              .onCrumbClicked([this](int, const QString& id) { navigateTo(id, true); })
+                              .also([this](BreadcrumbBar* b) {
+                                b->setBackground(ColorRole::Transparent, T::Radius::None);
+                                b->setPadding(T::Space::None, T::Space::Sm);
+                                b->setFixedHeight(T::ControlSize::Md);
+                                b->setOnDoubleClick([this]() { openPathBar(); });
+                              })
+                              .grow(1.0),
+                          m_pathMenuBtn),
+                  ui::Input(QStringLiteral("Enter path (Tab to complete)..."))
+                      .ref(m_pathField)
+                      .leadingIcon(IconId::Folder)
+                      .controlHeight(T::ControlSize::Md)
+                      .visible(false)
+                      .onAccepted([this]() { acceptPathBar(); })
+                      .onKeyPressed([this](int key, Qt::KeyboardModifiers mods) -> bool {
+                        if (key == Qt::Key_Escape) {
+                          closePathBar();
+                          return true;
+                        }
+                        if (key == Qt::Key_Tab && mods == Qt::NoModifier) {
+                          completePathBar();
+                          return true;
+                        }
+                        return false;
+                      })
+                      .grow(1.0),
+                  ui::Input(QStringLiteral("Search current folder..."))
+                      .ref(m_searchBox)
+                      .leadingIcon(IconId::Search)
+                      .controlHeight(T::ControlSize::Md)
+                      .visible(false)
+                      .also([](TextField* tf) {
+                        tf->setRadius(T::Radius::Pill);
+                        tf->setCornerCurve(CornerCurve::Circular);
+                      })
+                      .onTextChanged([this](const QString& q) {
+                        m_filterQuery = q.trimmed();
+                        startRecursiveSearchIfNeeded(m_filterQuery);
+                        if (!m_filterQuery.isEmpty() && !m_filtered.empty()) {
+                          setSingleSelection(0, true);
+                        }
+                      })
+                      .onAccepted([this]() {
+                        if (!m_filtered.empty()) {
+                          const int target = (m_cursorIdx >= 0 && m_cursorIdx < static_cast<int>(m_filtered.size())) ? m_cursorIdx : 0;
+                          m_searchBox->clearFocus();
+                          activateRow(target);
+                        }
+                      })
+                      .onKeyPressed([this](int key, Qt::KeyboardModifiers) -> bool {
+                        if (key == Qt::Key_Escape) {
+                          clearSearchPreservingSelection();
+                          return true;
+                        }
+                        if (key == Qt::Key_Down && !m_filtered.empty()) {
+                          m_searchBox->clearFocus();
+                          const int next = (m_cursorIdx >= 0 && m_cursorIdx < static_cast<int>(m_filtered.size())) ? m_cursorIdx : 0;
+                          setSingleSelection(next, true);
+                          return true;
+                        }
+                        return false;
+                      })
+                      .grow(1.0),
+                  rightActions,
+                  m_win->createWindowControls()),
+          // Auto-Revealing Unified Capsule Tab Bar (shown only when 2+ tabs)
+          ui::TabBar()
+              .ref(m_tabBar)
+              .autoHide(true)
+              .externalModel(true)
+              .onTabSelected([this](int idx, const QString&) { switchToTab(idx); })
+              .onTabClosed([this](int idx, const QString&) { closeTab(idx); })
+              .onAddRequested([this]() {
+                const QString base = (m_currentDir.isEmpty() || m_currentDir == recentVirtualPath()) ? QDir::homePath() : m_currentDir;
+                openNewTab(base, true);
+              }),
+          // Right Workspace Canvas
+          ui::Child(rightSheet, 1.0));
 
   // Match HeaderBar active/inactive chrome dimming on the custom Files toolbar
   auto syncNavActive = [this, navArrows, rightActions]() {
     const qreal op = (!m_win || m_win->isActive()) ? 1.0 : 0.58;
     for (QQuickItem* item : std::initializer_list<QQuickItem*>{m_sidebarBtn, navArrows, m_crumbBar, rightActions}) {
       if (!item) continue;
-      QPointer<QQuickItem> safe(item);
-      Motion::animateScalar(item, "files_nav_active", item->opacity(), op, 140, QEasingCurve::OutCubic,
-                            [safe](qreal v) { if (safe) safe->setOpacity(v); });
+      Motion::toOpacity(item, op, 140, QEasingCurve::OutCubic);
     }
   };
   connect(m_win, &QWindow::activeChanged, this, syncNavActive);
-
-  // Auto-Revealing Unified Capsule Tab Bar (shown only when 2+ tabs)
-  m_tabBar = new TabBar();
-  m_tabBar->setAutoHide(true);
-  m_tabBar->setExternalModel(true);
-  m_tabBar->setOnTabSelected([this](int idx, const QString&) { switchToTab(idx); });
-  m_tabBar->setOnTabClosed([this](int idx, const QString&) { closeTab(idx); });
-  m_tabBar->setOnAddRequested([this]() {
-    const QString base = (m_currentDir.isEmpty() || m_currentDir == recentVirtualPath()) ? QDir::homePath() : m_currentDir;
-    openNewTab(base, true);
-  });
-  rightPane->addChild(m_tabBar, 0.0);
-
-  // Right Workspace Canvas
-  auto* rightSheet = new FlexItem(FlexDirection::Row);
-  rightSheet->setBackgroundRole(ColorRole::WindowBg);
-  rightPane->addChild(rightSheet, 1.0);
-
-  auto* mainCanvas = new FlexItem(FlexDirection::Column);
-  mainCanvas->setOnDrop(
-      [this](const QList<QUrl>& urls, Qt::DropAction act) {
-        if (isTrashDir()) handleDropToTrash(urls);
-        else handleDroppedUrls(urls, m_currentDir, act);
-      },
-      [this](const QList<QUrl>& urls) {
-        if (isTrashDir()) return !urls.isEmpty();
-        return canDropIntoDir(m_currentDir, urls);
-      });
-  rightSheet->addChild(mainCanvas, 1.0);
-
-  // Native InlineMessage Trash Banner (revealed automatically when browsing Trash)
-  auto* trashBannerWrap = new FlexItem(FlexDirection::Column);
-  trashBannerWrap->setPadding(Tokens::Space::None, Tokens::Space::Md);
-  m_trashBanner = new InlineMessage();
-  m_trashBanner->setTone(MessageTone::Info);
-  m_trashBanner->setIcon(IconId::Trash);
-  m_trashBanner->setTitle(QStringLiteral("Trash"));
-  m_trashBanner->setText(QStringLiteral("Items can be restored or permanently deleted."));
-  m_trashBanner->addAction(QStringLiteral("Restore Selected"), [this]() { restoreSelectedFromTrash(); });
-  m_trashBanner->addAction(QStringLiteral("Empty Trash…"), [this]() { confirmEmptyTrash(); });
-  m_trashBanner->setVisibleInLayout(false);
-  trashBannerWrap->addChild(m_trashBanner, 0.0);
-  mainCanvas->addChild(trashBannerWrap, 0.0);
-
-  buildMainViews(mainCanvas);
-
-  // Status Bar: [Left: item/selection summary] [Center: Transfer progress + Cancel] [Right: Free space bar]
-  auto* statusBar = new FlexItem(FlexDirection::Row);
-  statusBar->setPadding(Tokens::Space::Xs, Tokens::Space::Md + Tokens::Space::Xxs);
-  statusBar->setSpacing(Tokens::Space::Md);
-  statusBar->setAlign(FlexAlign::Center);
-  statusBar->setFixedHeight(Tokens::ControlSize::Footer);
-
-  m_statusLbl = new Label();
-  m_statusLbl->setFontSize(Tokens::Type::Caption);
-  m_statusLbl->setColorRole(ColorRole::TextMuted);
-  m_statusLbl->setElide(TextElide::Right);
-  statusBar->addChild(m_statusLbl, 1.0);
-
-  // Inline Non-Blocking Transfer Progress Bar (click to open full Operations sheet)
-  m_opProgressBox = new FlexItem(FlexDirection::Row);
-  m_opProgressBox->setSpacing(Tokens::Space::Sm);
-  m_opProgressBox->setPadding(Tokens::Space::Xxs, Tokens::Space::Sm);
-  m_opProgressBox->setRadius(Tokens::Radius::Pill);
-  m_opProgressBox->setHoverRole(ColorRole::Surface);
-  m_opProgressBox->setAlign(FlexAlign::Center);
-  m_opProgressBox->setVisibleInLayout(false);
-  m_opProgressBox->setOnClick([this]() { openOperationsSheet(); });
-  m_opProgressLbl = new Label();
-  m_opProgressLbl->setFontSize(Tokens::Type::Caption);
-  m_opProgressLbl->setColorRole(ColorRole::Text);
-  m_opProgressBox->addChild(m_opProgressLbl, 0.0);
-  m_opProgressBar = new ProgressBar();
-  m_opProgressBar->setBarHeight(Tokens::Space::Xs);
-  m_opProgressBar->setImplicitWidth(96.0);
-  m_opProgressBar->setColorRole(ColorRole::Accent);
-  m_opProgressBox->addChild(m_opProgressBar, 0.0);
-  m_opPauseBtn = makeIconButton(IconId::Pause, [this]() { togglePauseActiveTransfer(); }, Tokens::Space::Xl, 11.0, ButtonVariant::Ghost);
-  m_opPauseBtn->setRadius(Tokens::Radius::Sm);
-  m_opPauseBtn->setVisibleInLayout(false);
-  m_opProgressBox->addChild(m_opPauseBtn, 0.0);
-  auto* cancelOpBtn = makeIconButton(IconId::X, [this]() { cancelActiveTransfer(); }, Tokens::Space::Xl, 11.0, ButtonVariant::Ghost);
-  cancelOpBtn->setRadius(Tokens::Radius::Sm);
-  m_opProgressBox->addChild(cancelOpBtn, 0.0);
-  statusBar->addChild(m_opProgressBox, 0.0);
-
-  // Free Disk Space Readout + Usage Bar
-  m_freeSpaceBox = new FlexItem(FlexDirection::Row);
-  m_freeSpaceBox->setSpacing(Tokens::Space::Sm);
-  m_freeSpaceBox->setAlign(FlexAlign::Center);
-  m_freeSpaceLbl = new Label();
-  m_freeSpaceLbl->setFontSize(Tokens::Type::Caption);
-  m_freeSpaceLbl->setColorRole(ColorRole::TextMuted);
-  m_freeSpaceBox->addChild(m_freeSpaceLbl, 0.0);
-  m_freeSpaceBar = new UsageBar();
-  m_freeSpaceBar->setBarHeight(Tokens::Space::Xs);
-  m_freeSpaceBar->setImplicitWidth(64.0);
-  m_freeSpaceBar->setTrackRole(ColorRole::SurfaceHigh);
-  m_freeSpaceBar->setColorRole(ColorRole::Accent);
-  m_freeSpaceBox->addChild(m_freeSpaceBar, 0.0);
-  statusBar->addChild(m_freeSpaceBox, 0.0);
-
-  mainCanvas->addChild(statusBar, 0.0);
-
-  buildSplitPane(rightSheet);
-  buildPreviewPane(rightSheet);
 
   m_split->setFirstPane(m_sidebar, 224.0, 180.0, 320.0);
   m_split->setSecondPane(rightPane);
@@ -909,8 +908,9 @@ void FilesApp::mountEngineLocationAndOpen(const QString& uri) {
   m_win->showToast(QStringLiteral("Connecting to %1…").arg(uri), ToastTone::Neutral, 2200);
   auto disp = m_disp;
   m_engine->mountLocation(uri, [disp, uri](bool ok, QString mountedLoc, QString err) {
-    if (!disp->alive.load(std::memory_order_acquire) || !disp->owner) return;
+    if (!disp->alive.load(std::memory_order_acquire)) return;
     FilesApp* self = disp->owner.data();
+    if (!self) return;
     self->m_mountRetryInFlight = false;
     if (ok) {
       self->navigateTo(mountedLoc.isEmpty() ? uri : mountedLoc, false);
