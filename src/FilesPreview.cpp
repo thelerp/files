@@ -1,5 +1,6 @@
 // Collapsible Preview pane (F8/Space) and Split secondary pane (F3).
 #include "FilesApp.hpp"
+#include "lerp/kit/UI.hpp"
 
 #include <QDir>
 #include <QFileInfo>
@@ -9,176 +10,155 @@
 #include <utility>
 
 using namespace lerp::kit;
+namespace T = lerp::kit::Tokens;
 
 namespace lerp::files {
 
 void FilesApp::buildSplitPane(FlexItem* rightSheet) {
   // Optional Secondary Split Pane (F3 / top-right Columns2 icon)
-  m_splitPaneSep = new Divider(true);
-  m_splitPaneSep->setVisible(false);
-  rightSheet->addChild(m_splitPaneSep, 0.0);
-
-  m_splitPaneWrap = new FlexItem(FlexDirection::Column);
-  m_splitPaneWrap->setVisibleInLayout(false);
-  auto* splitHdr = new FlexItem(FlexDirection::Row);
-  splitHdr->setPadding(Tokens::Space::None, Tokens::Space::Md);
-  splitHdr->setSpacing(Tokens::Space::Xs + Tokens::Space::Xxs);
-  splitHdr->setAlign(FlexAlign::Center);
-  splitHdr->setFixedHeight(Tokens::ControlSize::Lg + Tokens::Space::Xxs);
-  splitHdr->addChild(makeIconButton(IconId::ArrowUp, [this]() { splitPaneGoUp(); }, Tokens::ControlSize::Sm, 14.0), 0.0);
-  m_splitPathLbl = new Label();
-  m_splitPathLbl->setFontSize(Tokens::Type::BodySm);
-  m_splitPathLbl->setFontWeight(QFont::Medium);
-  m_splitPathLbl->setColorRole(ColorRole::Text);
-  m_splitPathLbl->setElide(TextElide::Left);
-  splitHdr->addChild(m_splitPathLbl, 1.0);
-  splitHdr->addChild(makeWindowControlButton(IconId::X, [this]() { toggleSplitPane(); }), 0.0);
-  m_splitPaneWrap->addChild(splitHdr, 0.0);
-  m_splitPaneWrap->addChild(new Divider(false), 0.0);
+  rightSheet->addChild(ui::Divider(true).ref(m_splitPaneSep).visible(false), 0.0);
 
   m_splitListView = new VirtualList();
-  m_splitListView->setRowHeight(Tokens::ControlSize::RowDefault + Tokens::Space::Xxs);
-  m_splitListView->setSpacing(Tokens::Space::Xxs);
+  m_splitListView->setRowHeight(T::ControlSize::RowDefault + T::Space::Xxs);
+  m_splitListView->setSpacing(T::Space::Xxs);
   m_splitListView->setRowFactory([this](QQuickItem* p) { return CompactDirRow::create(this, 3, p); });
-  m_splitPaneWrap->addChild(m_splitListView, 1.0);
-  rightSheet->addChild(m_splitPaneWrap, 0.85);
+
+  rightSheet->addChild(
+      ui::VStack()
+          .ref(m_splitPaneWrap)
+          .visible(false)
+          .children(
+              ui::HStack()
+                  .padding(T::Space::None, T::Space::Md)
+                  .spacing(T::Space::Xs + T::Space::Xxs)
+                  .align(FlexAlign::Center)
+                  .fixedHeight(T::ControlSize::Lg + T::Space::Xxs)
+                  .children(
+                      makeIconButton(IconId::ArrowUp, [this]() { splitPaneGoUp(); }, T::ControlSize::Sm, 14.0),
+                      ui::Text()
+                          .ref(m_splitPathLbl)
+                          .font(T::Type::BodySm, QFont::Medium)
+                          .color(ColorRole::Text)
+                          .elide(TextElide::Left)
+                          .grow(1.0),
+                      makeWindowControlButton(IconId::X, [this]() { toggleSplitPane(); })),
+              ui::Divider(false),
+              ui::Child(m_splitListView, 1.0)),
+      0.85);
 }
 
 void FilesApp::buildPreviewPane(FlexItem* rightSheet) {
   // Collapsible Right Preview Pane (hidden by default; toggle with F8 / Space)
-  m_previewSep = new Divider(true);
-  m_previewSep->setVisible(m_previewOpen);
-  rightSheet->addChild(m_previewSep, 0.0);
+  rightSheet->addChild(ui::Divider(true).ref(m_previewSep).visible(m_previewOpen), 0.0);
 
-  m_previewPane = new FlexItem(FlexDirection::Column);
-  m_previewPane->setFixedWidth(kPreviewPaneW);
-  m_previewPane->setPadding(Tokens::Space::Md, Tokens::Space::Md + Tokens::Space::Xxs);
-  m_previewPane->setSpacing(Tokens::Space::Sm + Tokens::Space::Xxs);
-  m_previewPane->setVisibleInLayout(m_previewOpen);
-
-  // Header: [Eye] Preview ... (×)
-  auto* prevTop = new FlexItem(FlexDirection::Row);
-  prevTop->setAlign(FlexAlign::Center);
-  prevTop->setSpacing(Tokens::Space::Sm);
-  auto* eyeIc = new Icon();
-  eyeIc->setIcon(IconId::Eye);
-  eyeIc->setSize(15.0);
-  eyeIc->setColorRole(ColorRole::TextMuted);
-  prevTop->addChild(eyeIc, 0.0);
-
-  auto* prevTitle = new Label();
-  prevTitle->setText(QStringLiteral("Preview"));
-  prevTitle->setFontSize(Tokens::Type::BodySm);
-  prevTitle->setFontWeight(QFont::DemiBold);
-  prevTitle->setColorRole(ColorRole::Text);
-  prevTop->addChild(prevTitle, 1.0);
-
-  prevTop->addChild(makeWindowControlButton(IconId::X, [this]() { togglePreview(); }), 0.0);
-  m_previewPane->addChild(prevTop, 0.0);
-
-  // Empty state: muted prompt when no item is selected
-  m_prevEmptyLbl = new Label();
-  m_prevEmptyLbl->setText(QStringLiteral("Select an item to preview"));
-  m_prevEmptyLbl->setFontSize(Tokens::Type::BodySm);
-  m_prevEmptyLbl->setColorRole(ColorRole::TextMuted);
-  m_previewPane->addChild(m_prevEmptyLbl, 0.0);
-
-  // Details section: shown ONLY when an item is selected
-  m_prevDetailsBox = new FlexItem(FlexDirection::Column);
-  m_prevDetailsBox->setSpacing(Tokens::Space::Sm + Tokens::Space::Xxs);
-  m_prevDetailsBox->setVisibleInLayout(false);
-
-  auto* prevImgFrame = new FlexItem(FlexDirection::Column);
-  prevImgFrame->setBackground(ColorRole::Surface, Tokens::Radius::Xl);
-  prevImgFrame->setPadding(Tokens::Space::Md + Tokens::Space::Xxs, Tokens::Space::Md + Tokens::Space::Xxs);
-  prevImgFrame->setFixedHeight(176.0);
-  prevImgFrame->setAlign(FlexAlign::Center);
-  prevImgFrame->setJustify(FlexJustify::Center);
   m_prevImg = new ImageView();
   m_prevImg->setFit(ImageFit::Contain);
   m_prevImg->setFixedSize(148.0, 148.0);
-  prevImgFrame->addChild(m_prevImg, 0.0);
-  m_prevDetailsBox->addChild(prevImgFrame, 0.0);
 
-  m_prevNameLbl = new Label();
-  m_prevNameLbl->setFontSize(Tokens::Type::Body);
-  m_prevNameLbl->setFontWeight(QFont::DemiBold);
-  m_prevNameLbl->setColorRole(ColorRole::Text);
-  m_prevNameLbl->setElide(TextElide::Right);
-  m_prevDetailsBox->addChild(m_prevNameLbl, 0.0);
-
-  m_prevTypeLbl = new Label();
-  m_prevTypeLbl->setFontSize(Tokens::Type::Label);
-  m_prevTypeLbl->setColorRole(ColorRole::TextMuted);
-  m_prevDetailsBox->addChild(m_prevTypeLbl, 0.0);
-
-  m_prevDetailsBox->addChild(new Divider(false), 0.0);
-
-  auto addPrevMeta = [this](const QString& key) {
-    auto* r = new FlexItem(FlexDirection::Row);
-    auto* k = new Label();
-    k->setText(key);
-    k->setFontSize(Tokens::Type::Label);
-    k->setColorRole(ColorRole::TextMuted);
-    r->addChild(k, 0.0);
-    auto* v = new Label();
-    v->setFontSize(Tokens::Type::Label);
-    v->setFontWeight(QFont::Medium);
-    v->setColorRole(ColorRole::Text);
-    v->setTextAlign(TextAlign::End);
-    v->setElide(TextElide::Left);
-    r->addChild(v, 1.0);
-    m_prevDetailsBox->addChild(r, 0.0);
-    return v;
+  auto makePrevMeta = [](const QString& key, Label*& outVal) -> ui::Child {
+    return ui::HStack().children(
+        ui::Text(key)
+            .fontSize(T::Type::Label)
+            .color(ColorRole::TextMuted),
+        ui::Text()
+            .ref(outVal)
+            .font(T::Type::Label, QFont::Medium)
+            .color(ColorRole::Text)
+            .align(TextAlign::End)
+            .elide(TextElide::Left)
+            .grow(1.0));
   };
-  m_prevSizeLbl = addPrevMeta(QStringLiteral("Size"));
-  m_prevModLbl = addPrevMeta(QStringLiteral("Modified"));
-  m_prevLocLbl = addPrevMeta(QStringLiteral("Location"));
 
-  m_prevTextWrap = new FlexItem(FlexDirection::Column);
-  m_prevTextWrap->setBackground(ColorRole::Surface, Tokens::Radius::Md);
-  m_prevTextWrap->setPadding(Tokens::Space::Sm, Tokens::Space::Sm + Tokens::Space::Xxs);
-  m_prevTextWrap->setVisibleInLayout(false);
-  m_prevTextLbl = new Label();
-  m_prevTextLbl->setFontSize(Tokens::Type::Caption);
-  m_prevTextLbl->setMonospace(true);
-  m_prevTextLbl->setColorRole(ColorRole::TextSecondary);
-  m_prevTextLbl->setWrap(true);
-  m_prevTextLbl->setMaxLines(10);
-  m_prevTextLbl->setFixedWidth(226.0);
-  m_prevTextWrap->addChild(m_prevTextLbl, 0.0);
-  m_prevDetailsBox->addChild(m_prevTextWrap, 0.0);
-
-  m_previewPane->addChild(m_prevDetailsBox, 0.0);
-
-  m_previewPane->addChild(new Spacer(), 1.0);
-
-  // Bottom Action Row: borderless tonal [Open] and [Open With...]
-  auto* prevBtns = new FlexItem(FlexDirection::Row);
-  prevBtns->setSpacing(Tokens::Space::Sm);
-  m_prevOpenBtn = new Button();
-  m_prevOpenBtn->setText(QStringLiteral("Open"));
-  m_prevOpenBtn->setFontSize(Tokens::Type::BodySm);
-  m_prevOpenBtn->setFontWeight(QFont::Medium);
-  m_prevOpenBtn->setVariant(ButtonVariant::Subtle);
-  m_prevOpenBtn->setRadius(Tokens::Radius::Md);
-  m_prevOpenBtn->setControlHeight(Tokens::ControlSize::Lg);
-  m_prevOpenBtn->setEnabled(false);
-  m_prevOpenBtn->setOnClick([this]() { activateSelected(); });
-  prevBtns->addChild(m_prevOpenBtn, 1.0);
-
-  m_prevOpenWithBtn = new Button();
-  m_prevOpenWithBtn->setText(QStringLiteral("Open With..."));
-  m_prevOpenWithBtn->setFontSize(Tokens::Type::BodySm);
-  m_prevOpenWithBtn->setFontWeight(QFont::Normal);
-  m_prevOpenWithBtn->setVariant(ButtonVariant::Ghost);
-  m_prevOpenWithBtn->setRadius(Tokens::Radius::Md);
-  m_prevOpenWithBtn->setControlHeight(Tokens::ControlSize::Lg);
-  m_prevOpenWithBtn->setEnabled(false);
-  m_prevOpenWithBtn->setOnClick([this]() { openWithMenu(); });
-  prevBtns->addChild(m_prevOpenWithBtn, 1.0);
-  m_previewPane->addChild(prevBtns, 0.0);
-  rightSheet->addChild(m_previewPane, 0.0);
+  rightSheet->addChild(
+      ui::VStack()
+          .ref(m_previewPane)
+          .fixedWidth(kPreviewPaneW)
+          .padding(T::Space::Md, T::Space::Md + T::Space::Xxs)
+          .spacing(T::Space::Sm + T::Space::Xxs)
+          .visible(m_previewOpen)
+          .children(
+              // Header: [Eye] Preview ... (×)
+              ui::HStack()
+                  .align(FlexAlign::Center)
+                  .spacing(T::Space::Sm)
+                  .children(
+                      ui::Icon(IconId::Eye)
+                          .iconSize(15.0)
+                          .color(ColorRole::TextMuted),
+                      ui::Text(QStringLiteral("Preview"))
+                          .font(T::Type::BodySm, QFont::DemiBold)
+                          .color(ColorRole::Text)
+                          .grow(1.0),
+                      makeWindowControlButton(IconId::X, [this]() { togglePreview(); })),
+              // Empty state: muted prompt when no item is selected
+              ui::Text(QStringLiteral("Select an item to preview"))
+                  .ref(m_prevEmptyLbl)
+                  .fontSize(T::Type::BodySm)
+                  .color(ColorRole::TextMuted),
+              // Details section: shown ONLY when an item is selected
+              ui::VStack()
+                  .ref(m_prevDetailsBox)
+                  .spacing(T::Space::Sm + T::Space::Xxs)
+                  .visible(false)
+                  .children(
+                      ui::VStack()
+                          .bg(ColorRole::Surface, T::Radius::Xl)
+                          .padding(T::Space::Md + T::Space::Xxs, T::Space::Md + T::Space::Xxs)
+                          .fixedHeight(176.0)
+                          .align(FlexAlign::Center)
+                          .justify(FlexJustify::Center)
+                          .children(m_prevImg),
+                      ui::Text()
+                          .ref(m_prevNameLbl)
+                          .font(T::Type::Body, QFont::DemiBold)
+                          .color(ColorRole::Text)
+                          .elide(TextElide::Right),
+                      ui::Text()
+                          .ref(m_prevTypeLbl)
+                          .fontSize(T::Type::Label)
+                          .color(ColorRole::TextMuted),
+                      ui::Divider(false),
+                      makePrevMeta(QStringLiteral("Size"), m_prevSizeLbl),
+                      makePrevMeta(QStringLiteral("Modified"), m_prevModLbl),
+                      makePrevMeta(QStringLiteral("Location"), m_prevLocLbl),
+                      ui::VStack()
+                          .ref(m_prevTextWrap)
+                          .bg(ColorRole::Surface, T::Radius::Md)
+                          .padding(T::Space::Sm, T::Space::Sm + T::Space::Xxs)
+                          .visible(false)
+                          .children(
+                              ui::Text()
+                                  .ref(m_prevTextLbl)
+                                  .fontSize(T::Type::Caption)
+                                  .mono(true)
+                                  .color(ColorRole::TextSecondary)
+                                  .wrap(true)
+                                  .maxLines(10)
+                                  .fixedWidth(226.0))),
+              ui::Spacer(1.0),
+              // Bottom Action Row: borderless tonal [Open] and [Open With...]
+              ui::HStack()
+                  .spacing(T::Space::Sm)
+                  .children(
+                      ui::Btn(QStringLiteral("Open"))
+                          .ref(m_prevOpenBtn)
+                          .font(T::Type::BodySm, QFont::Medium)
+                          .variant(ButtonVariant::Subtle)
+                          .radius(T::Radius::Md)
+                          .controlHeight(T::ControlSize::Lg)
+                          .enabled(false)
+                          .onClick([this]() { activateSelected(); })
+                          .grow(1.0),
+                      ui::Btn(QStringLiteral("Open With..."))
+                          .ref(m_prevOpenWithBtn)
+                          .font(T::Type::BodySm, QFont::Normal)
+                          .variant(ButtonVariant::Ghost)
+                          .radius(T::Radius::Md)
+                          .controlHeight(T::ControlSize::Lg)
+                          .enabled(false)
+                          .onClick([this]() { openWithMenu(); })
+                          .grow(1.0))),
+      0.0);
 }
 
 // Preview Pane Updates
