@@ -1,5 +1,6 @@
 // FileChooser views: header, sidebar/drives, breadcrumbs, list/grid rendering, preview pane, footer.
 #include "FileChooserApp.hpp"
+#include "lerp/kit/UI.hpp"
 
 #include <QDir>
 #include <QFileInfo>
@@ -12,6 +13,7 @@
 #include <utility>
 
 using namespace lerp::kit;
+namespace T = lerp::kit::Tokens;
 
 namespace lerp::files {
 
@@ -31,29 +33,25 @@ void FileChooserApp::buildHeaderInto(HeaderBar* hdr) {
   m_upBtn = makeIconButton(IconId::ArrowUp, [this]() { goUp(); });
   hdr->left()->addChild(m_upBtn, 0.0);
 
-  auto* titleWidget = new WindowTitle();
-  titleWidget->setTitle(m_spec.title);
-  titleWidget->setAlign(FlexAlign::Start);
-  hdr->left()->addChild(titleWidget, 1.0);
+  hdr->left()->addChild(
+      ui::WindowTitle(m_spec.title).align(FlexAlign::Start),
+      1.0);
 
-  auto* searchBtn = makeIconButton(IconId::Search, [this]() { toggleSearch(); });
-  hdr->right()->addChild(searchBtn, 0.0);
+  hdr->right()->addChild(makeIconButton(IconId::Search, [this]() { toggleSearch(); }), 0.0);
 
   m_viewSeg = new Segmented();
   m_viewSeg->setOptions({QStringLiteral("List"), QStringLiteral("Grid")});
   m_viewSeg->setSelectedIndex(0);
-  m_viewSeg->setControlHeight(Tokens::ControlSize::Sm);
+  m_viewSeg->setControlHeight(T::ControlSize::Sm);
   m_viewSeg->setOnChanged([this](int idx) { setViewMode(idx == 1 ? ViewMode::Grid : ViewMode::List); });
   hdr->right()->addChild(m_viewSeg, 0.0);
 
-  auto* newFolderBtn = makeIconButton(IconId::FolderPlus, [this]() { showNewFolderDialog(); });
-  hdr->right()->addChild(newFolderBtn, 0.0);
+  hdr->right()->addChild(makeIconButton(IconId::FolderPlus, [this]() { showNewFolderDialog(); }), 0.0);
 
   m_sortBtn = makeIconButton(IconId::ArrowUpDown, [this]() { openSortMenu(); });
   hdr->right()->addChild(m_sortBtn, 0.0);
 
-  auto* previewBtn = makeIconButton(IconId::PanelRight, [this]() { togglePreviewPane(); });
-  hdr->right()->addChild(previewBtn, 0.0);
+  hdr->right()->addChild(makeIconButton(IconId::PanelRight, [this]() { togglePreviewPane(); }), 0.0);
 }
 
 void FileChooserApp::buildBody() {
@@ -62,296 +60,288 @@ void FileChooserApp::buildBody() {
   m_win->contentRoot()->addChild(split, 1.0);
 
   // Left Sidebar (shared lerp::kit::Sidebar, full-height frosted glass from y=0)
-  m_sidebar = new Sidebar();
-  m_sidebar->setFrosted(true);
-  m_sidebar->setSelectionStyle(SidebarSelectionStyle::Neutral);
-  m_sidebar->setTitleHeader(m_win, QStringLiteral("Files"));
+  ui::Sidebar()
+      .ref(m_sidebar)
+      .frosted(true)
+      .selectionStyle(SidebarSelectionStyle::Neutral)
+      .titleHeader(m_win, QStringLiteral("Files"));
   rebuildSidebar();
 
-  // Right Pane: HeaderBar + Path/Search + List/Grid + Footer
-  auto* rightPane = new FlexItem(FlexDirection::Column);
-  rightPane->setBackground(ColorRole::WindowBg, Tokens::Radius::None);
-
-  auto* hdr = new HeaderBar();
-  hdr->setHeightPx(Tokens::ControlSize::Header);
-  hdr->attachToWindow(m_win, /*showWindowControls=*/true);
+  HeaderBar* hdr = ui::HeaderBar()
+      .heightPx(T::ControlSize::Header)
+      .attachTo(m_win, /*showWindowControls=*/true);
   buildHeaderInto(hdr);
-  rightPane->addChild(hdr, 0.0);
 
-  // Path / Breadcrumb + Collapsible Search Bar
-  auto* navBar = new FlexItem(FlexDirection::Row);
-  navBar->setBackgroundRole(ColorRole::SurfaceLow);
-  navBar->setPadding(Tokens::Space::Xs + Tokens::Space::Xxs, Tokens::Space::Md);
-  navBar->setSpacing(Tokens::Space::Sm);
-  navBar->setAlign(FlexAlign::Center);
-  navBar->setMinHeight(Tokens::ControlSize::HeroBtn);
-
-  m_crumbBar = new BreadcrumbBar();
-  m_crumbBar->setBackground(ColorRole::Transparent, Tokens::Radius::None);
-  m_crumbBar->setPadding(Tokens::Space::None, Tokens::Space::None);
-  m_crumbBar->setOnCrumbClicked([this](int, const QString& id) { navigateTo(id, true); });
-  m_crumbBar->setOnDoubleClick([this]() { togglePathEdit(true); });
-  navBar->addChild(m_crumbBar, 1.0);
-
-  m_pathInput = new TextField();
-  m_pathInput->setPlaceholder(QStringLiteral("Enter folder path (Tab to complete)..."));
-  m_pathInput->setLeadingIcon(IconId::Folder);
-  m_pathInput->setControlHeight(Tokens::ControlSize::Md);
-  m_pathInput->setVisible(false);
-  m_pathInput->setOnAccepted([this]() { commitPathInput(); });
-  m_pathInput->setOnKeyPressed([this](int key, Qt::KeyboardModifiers mods) -> bool {
-    if (key == Qt::Key_Escape) {
-      togglePathEdit(false);
-      return true;
-    }
-    if (key == Qt::Key_Tab && mods == Qt::NoModifier) {
-      completePathInput();
-      return true;
-    }
-    return false;
-  });
-  navBar->addChild(m_pathInput, 1.0);
-
-  auto* editPathBtn = makeIconButton(IconId::Sliders, [this]() { togglePathEdit(true); },
-                                     Tokens::ControlSize::Sm, 13.0);
-  navBar->addChild(editPathBtn, 0.0);
-
-  m_searchField = new SearchField();
-  m_searchField->setPlaceholder(QStringLiteral("Filter in folder..."));
-  m_searchField->setShowZeroMatches(true);
-  m_searchField->setFixedWidth(224.0);
-  m_searchField->setVisible(false);
-  m_searchField->setOnTextChanged([this](const QString& q) {
-    m_searchQuery = q.trimmed();
-    applyFilterAndSort();
-    if (!m_searchQuery.isEmpty() && !m_filtered.empty()) {
-      setSingleSelection(0, true, /*manual=*/false);
-    }
-  });
-  m_searchField->setOnAccepted([this]() {
-    if (!m_filtered.empty()) {
-      const int idx = (m_cursorIdx >= 0 && m_cursorIdx < static_cast<int>(m_filtered.size())) ? m_cursorIdx : 0;
-      m_searchField->clearFocus();
-      onItemDoubleClicked(idx);
-    }
-  });
-  m_searchField->setOnKeyPressed([this](int key, Qt::KeyboardModifiers) -> bool {
-    if (key == Qt::Key_Escape) {
-      closeSearchPreservingSelection();
-      return true;
-    }
-    if (key == Qt::Key_Down && !m_filtered.empty()) {
-      m_searchField->clearFocus();
-      const int idx = (m_cursorIdx >= 0 && m_cursorIdx < static_cast<int>(m_filtered.size())) ? m_cursorIdx : 0;
-      setSingleSelection(idx, true, /*manual=*/false);
-      return true;
-    }
-    return false;
-  });
-  navBar->addChild(m_searchField, 0.0);
-
-  rightPane->addChild(navBar, 0.0);
-  rightPane->addChild(new Divider(false), 0.0);
-
-  // Right Content Area (List/Grid + Preview)
-  auto* centerRow = new FlexItem(FlexDirection::Row);
-  centerRow->setBackgroundRole(ColorRole::WindowBg);
-  rightPane->addChild(centerRow, 1.0);
-
-  auto* listWrap = new FlexItem(FlexDirection::Column);
-  listWrap->setBackgroundRole(ColorRole::WindowBg);
-
-  // Clickable Sortable List Header Row
-  m_listHeader = new FlexItem(FlexDirection::Row);
-  m_listHeader->setBackgroundRole(ColorRole::SurfaceLow);
-  m_listHeader->setPadding(Tokens::Space::Xs + Tokens::Space::Xxs, Tokens::Space::Md + Tokens::Space::Xxs);
-  m_listHeader->setSpacing(Tokens::Space::Sm + Tokens::Space::Xxs);
-  m_listHeader->setAlign(FlexAlign::Center);
-  auto makeColHdr = [this](const QString& text, SortKey key, qreal fixedW, TextAlign align, Label*& outLbl) {
-    auto* cell = new FlexItem(FlexDirection::Row);
-    cell->setPadding(Tokens::Space::Xxs, Tokens::Space::Xs);
-    cell->setRadius(Tokens::Radius::Sm);
-    cell->setHoverRole(ColorRole::SurfaceHigh);
-    cell->setAlign(FlexAlign::Center);
-    if (fixedW > 0.0) cell->setFixedWidth(fixedW);
-    auto* l = new Label();
-    l->setText(text);
-    l->setFontSize(Tokens::Type::Caption);
-    l->setFontWeight(QFont::DemiBold);
-    l->setColorRole(ColorRole::TextMuted);
-    l->setTextAlign(align);
-    cell->addChild(l, 1.0);
-    cell->setOnClick([this, key]() {
-      if (m_sortKey == key) m_sortAsc = !m_sortAsc;
-      else { m_sortKey = key; m_sortAsc = (key == SortKey::Name || key == SortKey::Type); }
-      applyFilterAndSort();
-    });
-    outLbl = l;
-    return cell;
+  auto makeColHdr = [this](const QString& text, SortKey key, qreal fixedW, TextAlign align, Label*& outLbl, qreal grow = 0.0) -> ui::Child {
+    FlexItem* cell = ui::HStack()
+        .padding(T::Space::Xxs, T::Space::Xs)
+        .radius(T::Radius::Sm)
+        .hover(ColorRole::SurfaceHigh)
+        .align(FlexAlign::Center)
+        .also([fixedW](FlexItem* f) {
+          if (fixedW > 0.0) f->setFixedWidth(fixedW);
+        })
+        .onClick([this, key]() {
+          if (m_sortKey == key) m_sortAsc = !m_sortAsc;
+          else { m_sortKey = key; m_sortAsc = (key == SortKey::Name || key == SortKey::Type); }
+          applyFilterAndSort();
+        })
+        .children(
+            ui::Text(text)
+                .ref(outLbl)
+                .font(T::Type::Caption, QFont::DemiBold)
+                .color(ColorRole::TextMuted)
+                .align(align)
+                .grow(1.0));
+    return ui::Child(cell, grow);
   };
-  m_listHeader->addChild(makeColHdr(QStringLiteral("↑ Name"), SortKey::Name, 0.0, TextAlign::Start, m_hdrNameLbl), 1.0);
-  m_listHeader->addChild(makeColHdr(QStringLiteral("Type"), SortKey::Type, kTypeColW, TextAlign::Start, m_hdrTypeLbl), 0.0);
-  m_listHeader->addChild(makeColHdr(QStringLiteral("Size"), SortKey::Size, kSizeColW, TextAlign::End, m_hdrSizeLbl), 0.0);
-  m_listHeader->addChild(makeColHdr(QStringLiteral("Modified"), SortKey::Modified, kModColW, TextAlign::End, m_hdrModLbl), 0.0);
-  listWrap->addChild(m_listHeader, 0.0);
-
-  m_listHdrSep = new Divider(false);
-  listWrap->addChild(m_listHdrSep, 0.0);
-
-  // Native StatusPage Empty / Filtered State
-  m_emptyState = new StatusPage();
-  m_emptyState->setCompact(true);
-  m_emptyState->setIcon(IconId::Folder, ColorRole::TextMuted);
-  m_emptyState->setTitle(QStringLiteral("This Folder is Empty"));
-  m_emptyState->setVisible(false);
-  listWrap->addChild(m_emptyState, 1.0);
 
   // Recycled List View
   m_listView = new VirtualList();
-  m_listView->setRowHeight(Tokens::ControlSize::RowDefault);
-  m_listView->setSpacing(Tokens::Space::Xxs);
+  m_listView->setRowHeight(T::ControlSize::RowDefault);
+  m_listView->setSpacing(T::Space::Xxs);
   m_listView->setRowFactory([this](QQuickItem* parent) -> std::unique_ptr<VirtualRow> {
     auto row = std::make_unique<ListRow>();
     row->app = this;
-    row->root = new FlexItem(FlexDirection::Row, parent);
-    row->root->setPadding(Tokens::Space::None, Tokens::Space::Md + Tokens::Space::Xxs);
-    row->root->setSpacing(Tokens::Space::Sm + Tokens::Space::Xxs);
-    row->root->setAlign(FlexAlign::Center);
-    row->root->setRadius(Tokens::Radius::Md);
-    row->root->setHoverRole(ColorRole::Surface);
+    ListRow* raw = row.get();
 
     row->iconView = new ImageView();
-    row->iconView->setFixedSize(Tokens::Space::Xl, Tokens::Space::Xl);
+    row->iconView->setFixedSize(T::Space::Xl, T::Space::Xl);
     row->iconView->setFit(ImageFit::Contain);
-    row->root->addChild(row->iconView, 0.0);
 
-    row->nameLbl = new Label();
-    row->nameLbl->setFontSize(Tokens::Type::BodySm);
-    row->nameLbl->setColorRole(ColorRole::Text);
-    row->nameLbl->setElide(TextElide::Right);
-    row->root->addChild(row->nameLbl, 1.0);
-
-    row->typeLbl = new Label();
-    row->typeLbl->setFontSize(Tokens::Type::Label);
-    row->typeLbl->setColorRole(ColorRole::TextMuted);
-    row->typeLbl->setElide(TextElide::Right);
-    row->typeLbl->setFixedWidth(kTypeColW);
-    row->root->addChild(row->typeLbl, 0.0);
-
-    row->sizeLbl = new Label();
-    row->sizeLbl->setFontSize(Tokens::Type::Label);
-    row->sizeLbl->setColorRole(ColorRole::TextMuted);
-    row->sizeLbl->setTextAlign(TextAlign::End);
-    row->sizeLbl->setFixedWidth(kSizeColW);
-    row->root->addChild(row->sizeLbl, 0.0);
-
-    row->modLbl = new Label();
-    row->modLbl->setFontSize(Tokens::Type::Label);
-    row->modLbl->setColorRole(ColorRole::TextMuted);
-    row->modLbl->setTextAlign(TextAlign::End);
-    row->modLbl->setFixedWidth(kModColW);
-    row->root->addChild(row->modLbl, 0.0);
-
-    ListRow* raw = row.get();
-    row->root->setOnClickEx([this, raw](Qt::KeyboardModifiers mods, Qt::MouseButton) {
-      onItemClicked(raw->idx, mods);
-    });
-    row->root->setOnDoubleClick([this, raw]() { onItemDoubleClicked(raw->idx); });
+    ui::HStack(parent)
+        .ref(row->root)
+        .padding(T::Space::None, T::Space::Md + T::Space::Xxs)
+        .spacing(T::Space::Sm + T::Space::Xxs)
+        .align(FlexAlign::Center)
+        .radius(T::Radius::Md)
+        .hover(ColorRole::Surface)
+        .also([this, raw](FlexItem* f) {
+          f->setOnClickEx([this, raw](Qt::KeyboardModifiers mods, Qt::MouseButton) {
+            onItemClicked(raw->idx, mods);
+          });
+          f->setOnDoubleClick([this, raw]() { onItemDoubleClicked(raw->idx); });
+        })
+        .children(
+            row->iconView,
+            ui::Text()
+                .ref(row->nameLbl)
+                .fontSize(T::Type::BodySm)
+                .color(ColorRole::Text)
+                .elide(TextElide::Right)
+                .grow(1.0),
+            ui::Text()
+                .ref(row->typeLbl)
+                .fontSize(T::Type::Label)
+                .color(ColorRole::TextMuted)
+                .elide(TextElide::Right)
+                .fixedWidth(kTypeColW),
+            ui::Text()
+                .ref(row->sizeLbl)
+                .fontSize(T::Type::Label)
+                .color(ColorRole::TextMuted)
+                .align(TextAlign::End)
+                .fixedWidth(kSizeColW),
+            ui::Text()
+                .ref(row->modLbl)
+                .fontSize(T::Type::Label)
+                .color(ColorRole::TextMuted)
+                .align(TextAlign::End)
+                .fixedWidth(kModColW));
     return row;
   });
-  listWrap->addChild(m_listView, 1.0);
 
   // Recycled Grid View (3-line wrapped labels + dynamic column spacing)
   m_gridView = new VirtualGrid();
   const auto initGrid = gridMetricsForZoom(m_zoom);
   m_gridView->setCellSize(initGrid.cellW, initGrid.cellH);
-  m_gridView->setSpacing(Tokens::Space::Sm);
-  m_gridView->setPadding(Tokens::Space::Md);
+  m_gridView->setSpacing(T::Space::Sm);
+  m_gridView->setPadding(T::Space::Md);
   m_gridView->setVisible(false);
   m_gridView->setCellFactory([this, initGrid](QQuickItem* parent) -> std::unique_ptr<VirtualRow> {
     auto cell = std::make_unique<GridCell>();
     cell->app = this;
-    cell->root = new FlexItem(FlexDirection::Column, parent);
-    cell->root->setClip(true);
-    cell->root->setPadding(Tokens::Space::Sm, Tokens::Space::Xs);
-    cell->root->setSpacing(Tokens::Space::Xs);
-    cell->root->setAlign(FlexAlign::Center);
-    cell->root->setJustify(FlexJustify::Start);
-    cell->root->setRadius(Tokens::Radius::Lg);
-    cell->root->setHoverRole(ColorRole::Surface);
+    GridCell* raw = cell.get();
 
     cell->thumb = new ImageView();
     cell->thumb->setFixedSize(initGrid.iconDim, initGrid.iconDim);
     cell->thumb->setFit(ImageFit::Contain);
-    cell->thumb->setRadius(Tokens::Radius::Sm);
-    cell->root->addChild(cell->thumb, 0.0);
+    cell->thumb->setRadius(T::Radius::Sm);
 
-    cell->nameLbl = new Label();
-    cell->nameLbl->setFontSize(Tokens::Type::Label);
-    cell->nameLbl->setColorRole(ColorRole::Text);
-    cell->nameLbl->setTextAlign(TextAlign::Center);
-    cell->nameLbl->setWrap(true);
-    cell->nameLbl->setMaxLines(3);
-    cell->nameLbl->setElide(TextElide::None);
-    cell->nameLbl->setFixedWidth(initGrid.textW);
-    cell->root->addChild(cell->nameLbl, 0.0);
-
-    GridCell* raw = cell.get();
-    cell->root->setOnClickEx([this, raw](Qt::KeyboardModifiers mods, Qt::MouseButton) {
-      onItemClicked(raw->idx, mods);
-    });
-    cell->root->setOnDoubleClick([this, raw]() { onItemDoubleClicked(raw->idx); });
+    ui::VStack(parent)
+        .ref(cell->root)
+        .clip(true)
+        .padding(T::Space::Sm, T::Space::Xs)
+        .spacing(T::Space::Xs)
+        .align(FlexAlign::Center)
+        .justify(FlexJustify::Start)
+        .radius(T::Radius::Lg)
+        .hover(ColorRole::Surface)
+        .also([this, raw](FlexItem* f) {
+          f->setOnClickEx([this, raw](Qt::KeyboardModifiers mods, Qt::MouseButton) {
+            onItemClicked(raw->idx, mods);
+          });
+          f->setOnDoubleClick([this, raw]() { onItemDoubleClicked(raw->idx); });
+        })
+        .children(
+            cell->thumb,
+            ui::Text()
+                .ref(cell->nameLbl)
+                .fontSize(T::Type::Label)
+                .color(ColorRole::Text)
+                .align(TextAlign::Center)
+                .wrap(true)
+                .maxLines(3)
+                .elide(TextElide::None)
+                .fixedWidth(initGrid.textW));
     return cell;
   });
-  listWrap->addChild(m_gridView, 1.0);
-
-  centerRow->addChild(listWrap, 1.0);
-
-  // Collapsible Right Preview Pane (F8)
-  m_previewSep = new Divider(true);
-  m_previewSep->setVisible(false);
-  centerRow->addChild(m_previewSep, 0.0);
-
-  m_previewPane = new FlexItem(FlexDirection::Column);
-  m_previewPane->setBackgroundRole(ColorRole::SurfaceLow);
-  m_previewPane->setFixedWidth(kPreviewPaneW);
-  m_previewPane->setPadding(Tokens::Space::Lg, Tokens::Space::Md + Tokens::Space::Xxs);
-  m_previewPane->setSpacing(Tokens::Space::Sm + Tokens::Space::Xxs);
-  m_previewPane->setAlign(FlexAlign::Center);
-  m_previewPane->setVisible(false);
 
   m_previewImg = new ImageView();
   m_previewImg->setFixedSize(kPreviewInnerW, 140.0);
   m_previewImg->setFit(ImageFit::Contain);
-  m_previewImg->setRadius(Tokens::Radius::Md);
-  m_previewPane->addChild(m_previewImg, 0.0);
+  m_previewImg->setRadius(T::Radius::Md);
 
-  m_previewName = new Label();
-  m_previewName->setFontSize(Tokens::Type::BodySm);
-  m_previewName->setFontWeight(QFont::DemiBold);
-  m_previewName->setColorRole(ColorRole::Text);
-  m_previewName->setTextAlign(TextAlign::Center);
-  m_previewName->setElide(TextElide::Right);
-  m_previewName->setFixedWidth(kPreviewInnerW);
-  m_previewPane->addChild(m_previewName, 0.0);
-
-  m_previewMeta = new Label();
-  m_previewMeta->setFontSize(Tokens::Type::Caption);
-  m_previewMeta->setColorRole(ColorRole::TextMuted);
-  m_previewMeta->setElide(TextElide::Right);
-  m_previewMeta->setFixedWidth(kPreviewInnerW);
-  m_previewPane->addChild(m_previewMeta, 0.0);
-
-  m_previewText = new Label();
-  m_previewText->setFontSize(Tokens::Type::Caption);
-  m_previewText->setMonospace(true);
-  m_previewText->setColorRole(ColorRole::TextMuted);
-  m_previewText->setWrap(true);
-  m_previewText->setMaxLines(12);
-  m_previewText->setFixedWidth(kPreviewInnerW);
-  m_previewPane->addChild(m_previewText, 1.0);
-
-  centerRow->addChild(m_previewPane, 0.0);
+  // Right Pane: HeaderBar + Path/Search + List/Grid + Footer
+  FlexItem* rightPane = ui::VStack()
+      .bg(ColorRole::WindowBg, T::Radius::None)
+      .children(
+          hdr,
+          // Path / Breadcrumb + Collapsible Search Bar
+          ui::HStack()
+              .bg(ColorRole::SurfaceLow, T::Radius::None)
+              .padding(T::Space::Xs + T::Space::Xxs, T::Space::Md)
+              .spacing(T::Space::Sm)
+              .align(FlexAlign::Center)
+              .minHeight(T::ControlSize::HeroBtn)
+              .children(
+                  ui::BreadcrumbBar()
+                      .ref(m_crumbBar)
+                      .onCrumbClicked([this](int, const QString& id) { navigateTo(id, true); })
+                      .also([this](BreadcrumbBar* b) {
+                        b->setBackground(ColorRole::Transparent, T::Radius::None);
+                        b->setPadding(T::Space::None, T::Space::None);
+                        b->setOnDoubleClick([this]() { togglePathEdit(true); });
+                      })
+                      .grow(1.0),
+                  ui::Input(QStringLiteral("Enter folder path (Tab to complete)..."))
+                      .ref(m_pathInput)
+                      .leadingIcon(IconId::Folder)
+                      .controlHeight(T::ControlSize::Md)
+                      .visible(false)
+                      .onAccepted([this]() { commitPathInput(); })
+                      .onKeyPressed([this](int key, Qt::KeyboardModifiers mods) -> bool {
+                        if (key == Qt::Key_Escape) {
+                          togglePathEdit(false);
+                          return true;
+                        }
+                        if (key == Qt::Key_Tab && mods == Qt::NoModifier) {
+                          completePathInput();
+                          return true;
+                        }
+                        return false;
+                      })
+                      .grow(1.0),
+                  makeIconButton(IconId::Sliders, [this]() { togglePathEdit(true); },
+                                 T::ControlSize::Sm, 13.0),
+                  ui::SearchField(QStringLiteral("Filter in folder..."))
+                      .ref(m_searchField)
+                      .showZeroMatches(true)
+                      .width(224.0)
+                      .visible(false)
+                      .onTextChanged([this](const QString& q) {
+                        m_searchQuery = q.trimmed();
+                        applyFilterAndSort();
+                        if (!m_searchQuery.isEmpty() && !m_filtered.empty()) {
+                          setSingleSelection(0, true, /*manual=*/false);
+                        }
+                      })
+                      .onAccepted([this]() {
+                        if (!m_filtered.empty()) {
+                          const int idx = (m_cursorIdx >= 0 && m_cursorIdx < static_cast<int>(m_filtered.size())) ? m_cursorIdx : 0;
+                          m_searchField->clearFocus();
+                          onItemDoubleClicked(idx);
+                        }
+                      })
+                      .onKeyPressed([this](int key, Qt::KeyboardModifiers) -> bool {
+                        if (key == Qt::Key_Escape) {
+                          closeSearchPreservingSelection();
+                          return true;
+                        }
+                        if (key == Qt::Key_Down && !m_filtered.empty()) {
+                          m_searchField->clearFocus();
+                          const int idx = (m_cursorIdx >= 0 && m_cursorIdx < static_cast<int>(m_filtered.size())) ? m_cursorIdx : 0;
+                          setSingleSelection(idx, true, /*manual=*/false);
+                          return true;
+                        }
+                        return false;
+                      })),
+          ui::Divider(false),
+          // Right Content Area (List/Grid + Preview)
+          ui::HStack()
+              .bg(ColorRole::WindowBg, T::Radius::None)
+              .grow(1.0)
+              .children(
+                  ui::VStack()
+                      .bg(ColorRole::WindowBg, T::Radius::None)
+                      .grow(1.0)
+                      .children(
+                          // Clickable Sortable List Header Row
+                          ui::HStack()
+                              .ref(m_listHeader)
+                              .bg(ColorRole::SurfaceLow, T::Radius::None)
+                              .padding(T::Space::Xs + T::Space::Xxs, T::Space::Md + T::Space::Xxs)
+                              .spacing(T::Space::Sm + T::Space::Xxs)
+                              .align(FlexAlign::Center)
+                              .children(
+                                  makeColHdr(QStringLiteral("↑ Name"), SortKey::Name, 0.0, TextAlign::Start, m_hdrNameLbl, 1.0),
+                                  makeColHdr(QStringLiteral("Type"), SortKey::Type, kTypeColW, TextAlign::Start, m_hdrTypeLbl),
+                                  makeColHdr(QStringLiteral("Size"), SortKey::Size, kSizeColW, TextAlign::End, m_hdrSizeLbl),
+                                  makeColHdr(QStringLiteral("Modified"), SortKey::Modified, kModColW, TextAlign::End, m_hdrModLbl)),
+                          ui::Divider(false).ref(m_listHdrSep),
+                          // Native StatusPage Empty / Filtered State
+                          ui::StatusPage(QStringLiteral("This Folder is Empty"))
+                              .ref(m_emptyState)
+                              .compact(true)
+                              .icon(IconId::Folder, ColorRole::TextMuted)
+                              .visible(false)
+                              .grow(1.0),
+                          ui::Child(m_listView, 1.0),
+                          ui::Child(m_gridView, 1.0)),
+                  // Collapsible Right Preview Pane (F8)
+                  ui::Divider(true).ref(m_previewSep).visible(false),
+                  ui::VStack()
+                      .ref(m_previewPane)
+                      .bg(ColorRole::SurfaceLow, T::Radius::None)
+                      .fixedWidth(kPreviewPaneW)
+                      .padding(T::Space::Lg, T::Space::Md + T::Space::Xxs)
+                      .spacing(T::Space::Sm + T::Space::Xxs)
+                      .align(FlexAlign::Center)
+                      .visible(false)
+                      .children(
+                          m_previewImg,
+                          ui::Text()
+                              .ref(m_previewName)
+                              .font(T::Type::BodySm, QFont::DemiBold)
+                              .color(ColorRole::Text)
+                              .align(TextAlign::Center)
+                              .elide(TextElide::Right)
+                              .fixedWidth(kPreviewInnerW),
+                          ui::Text()
+                              .ref(m_previewMeta)
+                              .fontSize(T::Type::Caption)
+                              .color(ColorRole::TextMuted)
+                              .elide(TextElide::Right)
+                              .fixedWidth(kPreviewInnerW),
+                          ui::Text()
+                              .ref(m_previewText)
+                              .fontSize(T::Type::Caption)
+                              .mono(true)
+                              .color(ColorRole::TextMuted)
+                              .wrap(true)
+                              .maxLines(12)
+                              .fixedWidth(kPreviewInnerW)
+                              .grow(1.0))));
 
   buildFooterInto(rightPane);
   split->setFirstPane(m_sidebar, 214.0, 175.0, 300.0);
@@ -359,58 +349,12 @@ void FileChooserApp::buildBody() {
 }
 
 void FileChooserApp::buildFooterInto(FlexItem* parentPane) {
-  parentPane->addChild(new Divider(false), 0.0);
-
-  auto* footWrap = new FlexItem(FlexDirection::Column);
-  footWrap->setBackgroundRole(ColorRole::SurfaceLow);
-  footWrap->setPadding(Tokens::Space::Sm + Tokens::Space::Xxs, Tokens::Space::Md + Tokens::Space::Xxs);
-  footWrap->setSpacing(Tokens::Space::Sm);
-
-  // Save-mode filename row
-  if (m_spec.mode == QLatin1String("save")) {
-    auto* nameRow = new FlexItem(FlexDirection::Row);
-    nameRow->setAlign(FlexAlign::Center);
-    nameRow->setSpacing(Tokens::Space::Sm + Tokens::Space::Xxs);
-
-    auto* lbl = new Label();
-    lbl->setText(QStringLiteral("Name:"));
-    lbl->setFontSize(Tokens::Type::BodySm);
-    lbl->setFontWeight(QFont::Medium);
-    lbl->setColorRole(ColorRole::Text);
-    nameRow->addChild(lbl, 0.0);
-
-    m_saveNameField = new TextField();
-    m_saveNameField->setPlaceholder(QStringLiteral("Enter file name..."));
-    m_saveNameField->setText(m_spec.currentName);
-    m_saveNameField->setControlHeight(Tokens::ControlSize::Md);
-    m_saveNameField->setOnTextChanged([this](const QString&) { syncAcceptState(); });
-    m_saveNameField->setOnAccepted([this]() { acceptSelection(); });
-    m_saveNameField->setOnKeyPressed([this](int key, Qt::KeyboardModifiers) -> bool {
-      // Escape inside Save filename field returns focus to file list.
-      if (key == Qt::Key_Escape) {
-        m_saveNameField->clearFocus();
-        return true;
-      }
-      return false;
-    });
-    nameRow->addChild(m_saveNameField, 1.0);
-
-    m_restoreNameBtn = makeIconButton(IconId::Reset, [this]() {
-      if (m_saveNameField) {
-        m_saveNameField->setText(m_spec.currentName);
-        focusSaveFilenameStem();
-      }
-    }, Tokens::ControlSize::Md, 14.0, ButtonVariant::Subtle);
-    m_restoreNameBtn->setVisibleInLayout(false);
-    nameRow->addChild(m_restoreNameBtn, 0.0);
-
-    footWrap->addChild(nameRow, 0.0);
-  }
+  parentPane->addChild(ui::Divider(false), 0.0);
 
   // Bottom Action Bar: [Filter Combo] [Choices Button] [Status] ... [Cancel] [Accept]
-  auto* actRow = new FlexItem(FlexDirection::Row);
-  actRow->setAlign(FlexAlign::Center);
-  actRow->setSpacing(Tokens::Space::Sm);
+  FlexItem* actRow = ui::HStack()
+      .align(FlexAlign::Center)
+      .spacing(T::Space::Sm);
 
   if (!m_spec.filters.empty()) {
     std::vector<QString> opts;
@@ -418,64 +362,110 @@ void FileChooserApp::buildFooterInto(FlexItem* parentPane) {
     for (const auto& f : m_spec.filters) opts.push_back(f.name);
     opts.push_back(QStringLiteral("All Files"));
 
-    m_filterCombo = new ComboBox();
-    m_filterCombo->setOptions(opts);
-    m_filterCombo->setSelectedIndex(std::clamp(m_activeFilterIdx, 0, static_cast<int>(m_spec.filters.size()) - 1));
-    m_filterCombo->setControlHeight(Tokens::ControlSize::Md);
-    m_filterCombo->setOnChanged([this](int idx) {
-      if (idx >= static_cast<int>(m_spec.filters.size())) {
-        m_showAllOverride = true;
-      } else {
-        m_showAllOverride = false;
-        m_activeFilterIdx = idx;
-      }
-      applyFilterAndSort();
-    });
-    actRow->addChild(m_filterCombo, 0.0);
+    actRow->addChild(
+        ui::Combo(opts)
+            .ref(m_filterCombo)
+            .selectedIndex(std::clamp(m_activeFilterIdx, 0, static_cast<int>(m_spec.filters.size()) - 1))
+            .controlHeight(T::ControlSize::Md)
+            .onChanged([this](int idx) {
+              if (idx >= static_cast<int>(m_spec.filters.size())) {
+                m_showAllOverride = true;
+              } else {
+                m_showAllOverride = false;
+                m_activeFilterIdx = idx;
+              }
+              applyFilterAndSort();
+            }),
+        0.0);
   }
 
   if (!m_spec.choices.empty()) {
-    auto* chBtn = new Button();
-    chBtn->setText(QStringLiteral("Options"));
-    chBtn->setIcon(IconId::Sliders);
-    chBtn->setIconSize(14.0);
-    chBtn->setVariant(ButtonVariant::Utility);
-    chBtn->setRadius(Tokens::Radius::Md);
-    chBtn->setControlHeight(Tokens::ControlSize::Md);
-    chBtn->setFixedWidth(98.0);
-    chBtn->setOnClick([this, chBtn]() { openChoicesPopover(chBtn); });
+    Button* chBtn = nullptr;
+    ui::Btn(QStringLiteral("Options"))
+        .ref(chBtn)
+        .icon(IconId::Sliders)
+        .iconSize(14.0)
+        .variant(ButtonVariant::Utility)
+        .radius(T::Radius::Md)
+        .controlHeight(T::ControlSize::Md)
+        .fixedWidth(98.0)
+        .onClick([this, chBtn]() { openChoicesPopover(chBtn); });
     actRow->addChild(chBtn, 0.0);
   }
 
-  auto* statusPad = new FlexItem(FlexDirection::Row);
-  statusPad->setPadding(Tokens::Space::None, Tokens::Space::Xs + Tokens::Space::Xxs);
-  m_statusLbl = new Label();
-  m_statusLbl->setFontSize(Tokens::Type::Label);
-  m_statusLbl->setColorRole(ColorRole::TextMuted);
-  m_statusLbl->setElide(TextElide::Right);
-  statusPad->addChild(m_statusLbl, 1.0);
-  actRow->addChild(statusPad, 1.0);
+  actRow->addChild(
+      ui::HStack()
+          .padding(T::Space::None, T::Space::Xs + T::Space::Xxs)
+          .children(
+              ui::Text()
+                  .ref(m_statusLbl)
+                  .fontSize(T::Type::Label)
+                  .color(ColorRole::TextMuted)
+                  .elide(TextElide::Right)
+                  .grow(1.0)),
+      1.0);
 
-  auto* cancelBtn = new Button();
-  cancelBtn->setText(QStringLiteral("Cancel"));
-  cancelBtn->setVariant(ButtonVariant::Utility);
-  cancelBtn->setRadius(Tokens::Radius::Md);
-  cancelBtn->setControlHeight(Tokens::ControlSize::Md);
-  cancelBtn->setFixedWidth(84.0);
-  cancelBtn->setOnClick([this]() { m_win->close(); });
-  actRow->addChild(cancelBtn, 0.0);
+  actRow->addChild(
+      ui::Btn(QStringLiteral("Cancel"))
+          .variant(ButtonVariant::Utility)
+          .radius(T::Radius::Md)
+          .controlHeight(T::ControlSize::Md)
+          .fixedWidth(84.0)
+          .onClick([this]() { m_win->close(); }),
+      0.0);
 
-  m_acceptBtn = new Button();
-  m_acceptBtn->setText(m_spec.acceptLabel);
-  m_acceptBtn->setVariant(ButtonVariant::Primary);
-  m_acceptBtn->setRadius(Tokens::Radius::Md);
-  m_acceptBtn->setControlHeight(Tokens::ControlSize::Md);
-  m_acceptBtn->setFixedWidth(96.0);
-  m_acceptBtn->setOnClick([this]() { acceptSelection(); });
-  actRow->addChild(m_acceptBtn, 0.0);
+  actRow->addChild(
+      ui::Btn(m_spec.acceptLabel)
+          .ref(m_acceptBtn)
+          .variant(ButtonVariant::Primary)
+          .radius(T::Radius::Md)
+          .controlHeight(T::ControlSize::Md)
+          .fixedWidth(96.0)
+          .onClick([this]() { acceptSelection(); }),
+      0.0);
 
-  footWrap->addChild(actRow, 0.0);
-  parentPane->addChild(footWrap, 0.0);
+  parentPane->addChild(
+      ui::VStack()
+          .bg(ColorRole::SurfaceLow, T::Radius::None)
+          .padding(T::Space::Sm + T::Space::Xxs, T::Space::Md + T::Space::Xxs)
+          .spacing(T::Space::Sm)
+          .children(
+              // Save-mode filename row
+              ui::When(m_spec.mode == QLatin1String("save"), [this]() {
+                m_restoreNameBtn = makeIconButton(IconId::Reset, [this]() {
+                  if (m_saveNameField) {
+                    m_saveNameField->setText(m_spec.currentName);
+                    focusSaveFilenameStem();
+                  }
+                }, T::ControlSize::Md, 14.0, ButtonVariant::Subtle);
+                m_restoreNameBtn->setVisibleInLayout(false);
+
+                return ui::HStack()
+                    .align(FlexAlign::Center)
+                    .spacing(T::Space::Sm + T::Space::Xxs)
+                    .children(
+                        ui::Text(QStringLiteral("Name:"))
+                            .font(T::Type::BodySm, QFont::Medium)
+                            .color(ColorRole::Text),
+                        ui::Input(QStringLiteral("Enter file name..."))
+                            .ref(m_saveNameField)
+                            .text(m_spec.currentName)
+                            .controlHeight(T::ControlSize::Md)
+                            .onTextChanged([this](const QString&) { syncAcceptState(); })
+                            .onAccepted([this]() { acceptSelection(); })
+                            .onKeyPressed([this](int key, Qt::KeyboardModifiers) -> bool {
+                              // Escape inside Save filename field returns focus to file list.
+                              if (key == Qt::Key_Escape) {
+                                m_saveNameField->clearFocus();
+                                return true;
+                              }
+                              return false;
+                            })
+                            .grow(1.0),
+                        m_restoreNameBtn);
+              }),
+              actRow),
+      0.0);
 }
 
 void FileChooserApp::setZoom(double z) {
