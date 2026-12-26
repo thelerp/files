@@ -38,6 +38,8 @@ struct ArchiveBrowserSession : std::enable_shared_from_this<ArchiveBrowserSessio
 
   bool passwordPromptActive = false;
   std::uint64_t lastPasswordReqId = 0;
+  bool linkPromptActive = false;
+  std::uint64_t lastLinkReqId = 0;
   bool extractingLocally = false;
   bool openingMember = false;
   QString openingMemberName;
@@ -424,7 +426,7 @@ public:
     if (isDir) {
       m_sizeLbl->setText(QStringLiteral("Folder"));
     } else if (isLink) {
-      m_sizeLbl->setText(QStringLiteral("Link"));
+      m_sizeLbl->setText(e.linkNeedsReview ? QStringLiteral("Link (review)") : QStringLiteral("Link"));
     } else if (e.size.has_value()) {
       m_sizeLbl->setText(formatBytes(static_cast<qint64>(*e.size)));
     } else {
@@ -574,6 +576,63 @@ void ArchiveBrowserSession::handleServiceChanged() {
         }
       };
       showInputDialog(win.data(), spec);
+    }
+    return;
+  }
+
+  // Handle external/cyclic symlink confirmation without killing the ArchiveService.
+  if (phase == luciole::ArchivePhase::WaitingLinks) {
+    const auto req = service->linkRequest();
+    if (req && req->id != lastLinkReqId && win) {
+      lastLinkReqId = req->id;
+      linkPromptActive = true;
+      auto self = shared_from_this();
+      const auto reqId = req->id;
+
+      QStringList linkLines;
+      constexpr std::size_t kMaxPreviewLinks = 5;
+      const std::size_t shown = std::min(req->links.size(), kMaxPreviewLinks);
+      for (std::size_t i = 0; i < shown; ++i) {
+        const std::size_t idx = req->links[i];
+        if (!req->catalog || idx >= req->catalog->entries.size()) continue;
+        const auto& entry = req->catalog->entries[idx];
+        const QString pathQ = QString::fromUtf8(entry.path.data(), static_cast<qsizetype>(entry.path.size()));
+        const QString targetQ = QString::fromUtf8(entry.link.data(), static_cast<qsizetype>(entry.link.size()));
+        linkLines.append(QStringLiteral("%1 → %2").arg(pathQ, targetQ));
+      }
+      if (req->links.size() > kMaxPreviewLinks) {
+        linkLines.append(QStringLiteral("+%1 more link(s)").arg(req->links.size() - kMaxPreviewLinks));
+      }
+
+      AlertDialogSpec spec;
+      spec.icon = IconId::Shield;
+      spec.heading = QStringLiteral("Review Symbolic Links — %1").arg(archiveName);
+      spec.body = QStringLiteral("These links may point outside the extracted folder or form a loop. "
+                                 "Restore them only if you trust the archive. Skipping them still extracts the other files.\n\n%1")
+                      .arg(linkLines.join(QLatin1Char('\n')));
+      spec.width = 468.0;
+      spec.responses = {
+          {QStringLiteral("restore"), QStringLiteral("Restore Links"), RowTone::Destructive, false},
+          {QStringLiteral("cancel"), QStringLiteral("Cancel"), RowTone::Default, false},
+          {QStringLiteral("skip"), QStringLiteral("Skip Links"), RowTone::Suggested, true},
+      };
+      auto resolvedOnce = std::make_shared<bool>(false);
+      spec.onResponse = [self, reqId, resolvedOnce](const QString& id) {
+        if (*resolvedOnce) return;
+        *resolvedOnce = true;
+        self->linkPromptActive = false;
+        if (!*self->alive || !self->service) return;
+        if (id == QLatin1String("skip")) {
+          self->service->resolveLinks(reqId, luciole::ArchiveLinkChoice::Skip);
+        } else if (id == QLatin1String("restore")) {
+          self->service->resolveLinks(reqId, luciole::ArchiveLinkChoice::Restore);
+        } else {
+          self->extractingLocally = false;
+          self->service->cancel();
+        }
+        self->presentSheet();
+      };
+      showAlertDialog(win.data(), spec);
     }
     return;
   }
@@ -805,7 +864,7 @@ void ArchiveBrowserSession::presentSheet() {
       .maxWidth = 620.0,
       .maxHeight = 560.0,
       .onDismiss = [self]() {
-        if (self->passwordPromptActive) return;
+        if (self->passwordPromptActive || self->linkPromptActive) return;
         self->shutdownAndCancel();
       },
   });

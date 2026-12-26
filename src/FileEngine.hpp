@@ -80,6 +80,9 @@ struct FileEngineCallbacks {
   std::function<void(luciole::ArchivePasswordRequest req,
                      std::function<void(std::optional<QString>)> resolve)>
       onPasswordRequest;
+  std::function<void(std::shared_ptr<const luciole::ArchiveLinkRequest> req,
+                     std::function<void(std::optional<luciole::ArchiveLinkChoice>)> resolve)>
+      onArchiveLinkRequest;
   std::function<void(MountPromptView prompt,
                      std::function<void(std::optional<MountAnswerInput>)> resolve)>
       onMountPrompt;
@@ -120,7 +123,7 @@ public:
   void startDriveMonitor();
   const std::vector<luciole::Drive>& drives() const;
   const luciole::Drive* findDrive(const std::string& key) const;
-  void refreshDriveUsage();
+  void refreshDriveUsage(luciole::DriveUsageScope scope = luciole::DriveUsageScope::All);
   void mountDrive(const std::string& key, std::function<void(bool ok, QString mountedLoc, QString err)> done);
   void removeDrive(const std::string& key,
                    std::function<void(luciole::DriveRemoveResult res)> done);
@@ -198,6 +201,8 @@ private:
                         std::function<void(luciole::TransferConflictChoice, bool)> resolver);
   void showPasswordOnce(std::uint64_t reqId, const luciole::ArchivePasswordRequest& req,
                         std::function<void(std::optional<QString>)> resolver);
+  void showArchiveLinksOnce(std::uint64_t reqId, const std::shared_ptr<const luciole::ArchiveLinkRequest>& req,
+                            std::function<void(std::optional<luciole::ArchiveLinkChoice>)> resolver);
   void attachMountPromptHandler();
 
   FileEngineCallbacks m_cb;
@@ -212,6 +217,7 @@ private:
 
   std::uint64_t m_shownConflictId = 0;
   std::uint64_t m_shownPasswordId = 0;
+  std::uint64_t m_shownLinkRequestId = 0;
   std::uint64_t m_shownMountPromptId = 0;
 
   std::vector<HistorySlot> m_undoStack;

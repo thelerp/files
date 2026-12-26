@@ -335,11 +335,24 @@ void FilesApp::evictTabsForMount(const QString& mountPath) {
 }
 
 void FilesApp::applyDrives(const std::vector<DriveInfo>& drives) {
+  std::set<std::string> prevMounted;
+  for (const auto& d : m_drives) {
+    if (d.mounted && !d.mountPath.empty()) prevMounted.insert(d.mountPath);
+  }
+  std::set<std::string> nextMounted;
+  for (const auto& d : drives) {
+    if (d.mounted && !d.mountPath.empty()) nextMounted.insert(d.mountPath);
+  }
+  const bool mountsChanged = (prevMounted != nextMounted);
+
   m_drives = drives;
 
   // If the currently viewed local directory was on a device that was physically removed, fall back to Home.
   if (!m_currentDir.isEmpty() && !isVirtualDir(m_currentDir) && !isRemoteDir() && !QFileInfo(m_currentDir).isDir()) {
     navigateTo(QDir::homePath(), false);
+  } else if (mountsChanged && m_dirSession) {
+    // Recheck dangling symlink targets when drives mount or unmount.
+    m_dirSession->recheckLinks();
   }
 
   rebuildSidebar();

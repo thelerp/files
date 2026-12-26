@@ -340,6 +340,8 @@ private:
                                 std::function<void(luciole::TransferConflictChoice, bool applyAll)> onResolved);
   void showArchivePasswordDialog(const luciole::ArchivePasswordRequest& req,
                                  std::function<void(std::optional<QString>)> onResolved);
+  void showArchiveLinkReviewDialog(const std::shared_ptr<const luciole::ArchiveLinkRequest>& req,
+                                   std::function<void(std::optional<luciole::ArchiveLinkChoice>)> onResolved);
   void showMountPromptDialog(const MountPromptView& prompt,
                              std::function<void(std::optional<MountAnswerInput>)> onResolved);
   void promptConnectToServer();

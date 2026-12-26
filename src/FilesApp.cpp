@@ -76,6 +76,10 @@ FilesApp::FilesApp(int argc, char* argv[], bool pluginMode)
                                    std::function<void(std::optional<QString>)> resolve) {
     showArchivePasswordDialog(req, std::move(resolve));
   };
+  engCb.onArchiveLinkRequest = [this](std::shared_ptr<const luciole::ArchiveLinkRequest> req,
+                                      std::function<void(std::optional<luciole::ArchiveLinkChoice>)> resolve) {
+    showArchiveLinkReviewDialog(req, std::move(resolve));
+  };
   engCb.onMountPrompt = [this](MountPromptView prompt,
                                std::function<void(std::optional<MountAnswerInput>)> resolve) {
     showMountPromptDialog(prompt, std::move(resolve));
@@ -101,6 +105,7 @@ FilesApp::FilesApp(int argc, char* argv[], bool pluginMode)
     reloadDir();
     if (m_splitPaneOpen && !m_splitDir.isEmpty()) loadSplitDir(m_splitDir);
     updateFreeSpaceBar();
+    if (m_engine) m_engine->refreshDriveUsage(luciole::DriveUsageScope::Local);
   };
   engCb.onTrashlessFallback = [this](std::vector<luciole::DirectoryEntry> candidates, QString errMsg) {
     if (candidates.empty()) return;

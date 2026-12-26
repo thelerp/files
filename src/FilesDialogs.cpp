@@ -585,6 +585,51 @@ void FilesApp::showArchivePasswordDialog(const luciole::ArchivePasswordRequest& 
   showInputDialog(m_win, spec);
 }
 
+void FilesApp::showArchiveLinkReviewDialog(const std::shared_ptr<const luciole::ArchiveLinkRequest>& req,
+                                           std::function<void(std::optional<luciole::ArchiveLinkChoice>)> onResolved) {
+  if (!req || !req->catalog || req->links.empty()) {
+    onResolved(std::nullopt);
+    return;
+  }
+  const QString archiveName = QFileInfo(FileEngine::localPathFromLocation(req->catalog->source)).fileName();
+  QStringList linkLines;
+  constexpr std::size_t kMaxPreviewLinks = 5;
+  const std::size_t shown = std::min(req->links.size(), kMaxPreviewLinks);
+  for (std::size_t i = 0; i < shown; ++i) {
+    const std::size_t idx = req->links[i];
+    if (idx >= req->catalog->entries.size()) continue;
+    const auto& entry = req->catalog->entries[idx];
+    const QString pathQ = QString::fromUtf8(entry.path.data(), static_cast<qsizetype>(entry.path.size()));
+    const QString targetQ = QString::fromUtf8(entry.link.data(), static_cast<qsizetype>(entry.link.size()));
+    linkLines.append(QStringLiteral("%1 → %2").arg(pathQ, targetQ));
+  }
+  if (req->links.size() > kMaxPreviewLinks) {
+    linkLines.append(QStringLiteral("+%1 more link(s)").arg(req->links.size() - kMaxPreviewLinks));
+  }
+
+  AlertDialogSpec spec;
+  spec.icon = IconId::Shield;
+  spec.heading = QStringLiteral("Review Symbolic Links — %1").arg(archiveName);
+  spec.body = QStringLiteral("These links may point outside the extracted folder or form a loop. "
+                             "Restore them only if you trust the archive. Skipping them still extracts the other files.\n\n%1")
+                  .arg(linkLines.join(QLatin1Char('\n')));
+  spec.width = 468.0;
+  spec.responses = {
+      {QStringLiteral("restore"), QStringLiteral("Restore Links"), RowTone::Destructive, false},
+      {QStringLiteral("cancel"), QStringLiteral("Cancel"), RowTone::Default, false},
+      {QStringLiteral("skip"), QStringLiteral("Skip Links"), RowTone::Suggested, true},
+  };
+  auto resolvedOnce = std::make_shared<bool>(false);
+  spec.onResponse = [resolvedOnce, onResolved = std::move(onResolved)](const QString& id) {
+    if (*resolvedOnce) return;
+    *resolvedOnce = true;
+    if (id == QLatin1String("skip")) onResolved(luciole::ArchiveLinkChoice::Skip);
+    else if (id == QLatin1String("restore")) onResolved(luciole::ArchiveLinkChoice::Restore);
+    else onResolved(std::nullopt);
+  };
+  showAlertDialog(m_win, spec);
+}
+
 void FilesApp::showMountPromptDialog(const MountPromptView& prompt,
                                      std::function<void(std::optional<MountAnswerInput>)> onResolved) {
   auto resolvedOnce = std::make_shared<bool>(false);

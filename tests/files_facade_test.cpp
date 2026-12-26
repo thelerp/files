@@ -73,6 +73,8 @@ int main(int argc, char** argv) {
   //    Create folder, Copy with atomic Replace conflict, Undo/Redo, Compress & Extract!
   int reloads = 0;
   int conflicts = 0;
+  int archiveLinkPrompts = 0;
+  luciole::ArchiveLinkChoice nextLinkChoice = luciole::ArchiveLinkChoice::Skip;
   FileEngineCallbacks cb;
   cb.onReloadNeeded = [&](QString) { ++reloads; };
   cb.onConflict = [&](luciole::TransferConflict c, bool allowReplace,
@@ -81,6 +83,12 @@ int main(int argc, char** argv) {
     assert(allowReplace);
     // Verify symlink-vs-dir / file-vs-file accuracy and choose Replace
     resolve(c.canMerge ? luciole::TransferConflictChoice::Merge : luciole::TransferConflictChoice::Replace, false);
+  };
+  cb.onArchiveLinkRequest = [&](std::shared_ptr<const luciole::ArchiveLinkRequest> req,
+                                std::function<void(std::optional<luciole::ArchiveLinkChoice>)> resolve) {
+    ++archiveLinkPrompts;
+    assert(req && req->catalog && !req->links.empty());
+    resolve(nextLinkChoice);
   };
 
   FileEngine engine(std::move(cb));
@@ -127,6 +135,41 @@ int main(int argc, char** argv) {
   engine.extractArchive(zipPath, extractParent);
   pumpUntil([&] { return !engine.busy() && QFile::exists(extractParent + QStringLiteral("/bundle/renamed.txt")); });
   assert(readFile(extractParent + QStringLiteral("/bundle/renamed.txt")) == "new-version-v2");
+
+  // Archive symlink review gating (#544): external symlink prompts for Skip vs Restore
+  {
+    const QString linkSrcDir = root + QStringLiteral("/link-src");
+    assert(QDir().mkpath(linkSrcDir));
+    const QString normalFile = linkSrcDir + QStringLiteral("/safe.txt");
+    writeFile(normalFile, "safe-payload");
+    const QString escapeLink = linkSrcDir + QStringLiteral("/escape");
+    assert(::symlink("../outside.txt", QFile::encodeName(escapeLink).constData()) == 0);
+
+    const QString linkZip = root + QStringLiteral("/links.zip");
+    engine.compressItems({normalFile, escapeLink}, linkZip, luciole::ArchiveFormat::Zip);
+    pumpUntil([&] { return !engine.busy() && QFile::exists(linkZip); });
+
+    // Skip external links: regular file extracts, symlink is skipped
+    nextLinkChoice = luciole::ArchiveLinkChoice::Skip;
+    const QString skipOut = root + QStringLiteral("/out-skip");
+    assert(QDir().mkpath(skipOut));
+    engine.extractArchive(linkZip, skipOut);
+    pumpUntil([&] { return !engine.busy() && archiveLinkPrompts == 1; });
+    assert(readFile(skipOut + QStringLiteral("/links/safe.txt")) == "safe-payload");
+    struct stat skipLinkSt{};
+    assert(::lstat(QFile::encodeName(skipOut + QStringLiteral("/links/escape")).constData(), &skipLinkSt) != 0);
+
+    // Restore external links: both regular file and symlink are restored
+    nextLinkChoice = luciole::ArchiveLinkChoice::Restore;
+    const QString restoreOut = root + QStringLiteral("/out-restore");
+    assert(QDir().mkpath(restoreOut));
+    engine.extractArchive(linkZip, restoreOut);
+    pumpUntil([&] { return !engine.busy() && archiveLinkPrompts == 2; });
+    assert(readFile(restoreOut + QStringLiteral("/links/safe.txt")) == "safe-payload");
+    struct stat restoreLinkSt{};
+    assert(::lstat(QFile::encodeName(restoreOut + QStringLiteral("/links/escape")).constData(), &restoreLinkSt) == 0);
+    assert(S_ISLNK(restoreLinkSt.st_mode));
+  }
 
   // PermissionService: setExecutableBit on 0600 file must ONLY set owner +x (0700), never world +x (0711)!
   assert(::chmod(QFile::encodeName(srcFile).constData(), 0600) == 0);

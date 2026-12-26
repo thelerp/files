@@ -498,8 +498,8 @@ const luciole::Drive* FileEngine::findDrive(const std::string& key) const {
   return m_driveMonitor ? m_driveMonitor->find(key) : nullptr;
 }
 
-void FileEngine::refreshDriveUsage() {
-  if (m_driveMonitor) m_driveMonitor->refreshUsage();
+void FileEngine::refreshDriveUsage(luciole::DriveUsageScope scope) {
+  if (m_driveMonitor) m_driveMonitor->refreshUsage(scope);
 }
 
 void FileEngine::attachMountPromptHandler() {
@@ -691,6 +691,23 @@ void FileEngine::showPasswordOnce(std::uint64_t reqId, const luciole::ArchivePas
       if (!*alive) return;
       if (m_shownPasswordId == reqId) m_shownPasswordId = 0;
       resolver(std::move(pwd));
+    });
+  } else {
+    resolver(std::nullopt);
+  }
+}
+
+void FileEngine::showArchiveLinksOnce(std::uint64_t reqId,
+                                      const std::shared_ptr<const luciole::ArchiveLinkRequest>& req,
+                                      std::function<void(std::optional<luciole::ArchiveLinkChoice>)> resolver) {
+  if (reqId == 0 || !req || m_shownLinkRequestId == reqId) return;
+  m_shownLinkRequestId = reqId;
+  if (m_cb.onArchiveLinkRequest) {
+    m_cb.onArchiveLinkRequest(req, [this, alive = m_alive, reqId, resolver = std::move(resolver)](
+                                       std::optional<luciole::ArchiveLinkChoice> choice) {
+      if (!*alive) return;
+      if (m_shownLinkRequestId == reqId) m_shownLinkRequestId = 0;
+      resolver(choice);
     });
   } else {
     resolver(std::nullopt);
@@ -1350,16 +1367,26 @@ void FileEngine::extractArchive(const QString& archivePath, const QString& destP
         else svc->cancel();
       });
     }
+    if (auto linkReq = svc->linkRequest()) {
+      showArchiveLinksOnce(linkReq->id, linkReq,
+                           [svc, lid = linkReq->id](std::optional<luciole::ArchiveLinkChoice> choice) {
+                             if (choice) svc->resolveLinks(lid, *choice);
+                             else svc->cancel();
+                           });
+    }
     if (svc->busy()) {
       const std::uint64_t tb = svc->totalBytes();
       const std::size_t ti = svc->totalItems();
       if (tb > 0) job->fraction = std::clamp(static_cast<double>(svc->bytes()) / static_cast<double>(tb), 0.05, 0.99);
       else if (ti > 0) job->fraction = std::clamp(static_cast<double>(svc->completedItems()) / static_cast<double>(ti), 0.05, 0.99);
-      job->detail = (svc->phase() == luciole::ArchivePhase::WaitingPassword)
+      const auto phase = svc->phase();
+      job->detail = (phase == luciole::ArchivePhase::WaitingPassword)
           ? QStringLiteral("Waiting for password…")
-          : (tb > 0 ? QStringLiteral("%1 / %2").arg(formatBytes(static_cast<qint64>(svc->bytes())),
-                                                    formatBytes(static_cast<qint64>(tb)))
-                    : QStringLiteral("Extracting…"));
+          : (phase == luciole::ArchivePhase::WaitingLinks
+                 ? QStringLiteral("Waiting for link review…")
+                 : (tb > 0 ? QStringLiteral("%1 / %2").arg(formatBytes(static_cast<qint64>(svc->bytes())),
+                                                           formatBytes(static_cast<qint64>(tb)))
+                           : QStringLiteral("Extracting…")));
       syncJobSummary();
       return;
     }
