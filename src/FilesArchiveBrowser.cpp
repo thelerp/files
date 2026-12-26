@@ -4,6 +4,7 @@
 #include "FilesShared.hpp"
 #include "FileTypes.h"
 #include "GioHelpers.h"
+#include "lerp/kit/UI.hpp"
 #include "operations/archive_service.h"
 
 #include <QFileInfo>
@@ -19,6 +20,7 @@
 #include <vector>
 
 using namespace lerp::kit;
+namespace T = lerp::kit::Tokens;
 
 namespace lerp::files {
 
@@ -291,61 +293,6 @@ class ArchiveEntryRow final : public VirtualRow {
 public:
   ArchiveEntryRow(QQuickItem* parent, std::weak_ptr<ArchiveBrowserSession> weakSession)
       : m_weak(std::move(weakSession)) {
-    m_root = new FlexItem(FlexDirection::Row, parent);
-    m_root->setFixedHeight(Tokens::ControlSize::RowDefault);
-    m_root->setPadding(Tokens::Space::None, Tokens::Space::Sm);
-    m_root->setSpacing(Tokens::Space::Sm);
-    m_root->setAlign(FlexAlign::Center);
-    m_root->setRadius(Tokens::Radius::Md);
-    m_root->setHoverRole(ColorRole::HoverOverlay);
-
-    m_check = new CheckBox();
-    m_check->setOnToggled([this](bool checked) {
-      auto s = m_weak.lock();
-      if (!s || !*s->alive || m_entryPath.empty()) return;
-      if (checked) s->selectedPaths.insert(m_entryPath);
-      else s->selectedPaths.erase(m_entryPath);
-      s->syncFooter();
-    });
-    m_root->addChild(m_check, 0.0);
-
-    m_icon = new Icon();
-    m_icon->setSize(16.0);
-    m_icon->setColorRole(ColorRole::TextMuted);
-    m_root->addChild(m_icon, 0.0);
-
-    auto* textCol = new FlexItem(FlexDirection::Column);
-    textCol->setSpacing(Tokens::Space::None);
-    textCol->setAlign(FlexAlign::Stretch);
-
-    m_nameLbl = new Label();
-    m_nameLbl->setFontSize(Tokens::Type::BodySm);
-    m_nameLbl->setColorRole(ColorRole::Text);
-    m_nameLbl->setElide(TextElide::Middle);
-    textCol->addChild(m_nameLbl, 0.0);
-
-    m_subLbl = new Label();
-    m_subLbl->setFontSize(Tokens::Type::Caption);
-    m_subLbl->setColorRole(ColorRole::TextMuted);
-    m_subLbl->setElide(TextElide::Middle);
-    m_subLbl->setVisibleInLayout(false);
-    textCol->addChild(m_subLbl, 0.0);
-
-    m_root->addChild(textCol, 1.0);
-
-    m_lockIcon = new Icon();
-    m_lockIcon->setIcon(IconId::Lock);
-    m_lockIcon->setSize(13.0);
-    m_lockIcon->setColorRole(ColorRole::TextSubtle);
-    m_lockIcon->setVisibleInLayout(false);
-    m_root->addChild(m_lockIcon, 0.0);
-
-    m_sizeLbl = new Label();
-    m_sizeLbl->setFontSize(Tokens::Type::Label);
-    m_sizeLbl->setColorRole(ColorRole::TextMuted);
-    m_sizeLbl->setTextAlign(TextAlign::End);
-    m_root->addChild(m_sizeLbl, 0.0);
-
     m_openBtn = makeIconButton(
         IconId::ArrowRight,
         [this]() {
@@ -355,33 +302,82 @@ public:
           if (!cat || m_catIndex >= cat->entries.size()) return;
           s->openArchiveEntry(cat->entries[m_catIndex]);
         },
-        Tokens::ControlSize::Xs, 13.0, ButtonVariant::Ghost);
-    m_root->addChild(m_openBtn, 0.0);
+        T::ControlSize::Xs, 13.0, ButtonVariant::Ghost);
 
-    m_root->setOnClick([this]() {
-      auto s = m_weak.lock();
-      if (!s || !*s->alive || !s->service) return;
-      const auto cat = s->service->catalog();
-      if (!cat || m_catIndex >= cat->entries.size()) return;
-      const auto& entry = cat->entries[m_catIndex];
-      if (entry.kind == luciole::ArchiveEntryKind::Directory) {
-        s->openArchiveEntry(entry);
-      } else {
-        const bool nowChecked = !s->selectedPaths.contains(entry.path);
-        if (nowChecked) s->selectedPaths.insert(entry.path);
-        else s->selectedPaths.erase(entry.path);
-        m_check->setChecked(nowChecked);
-        s->syncFooter();
-      }
-    });
-
-    m_root->setOnDoubleClick([this]() {
-      auto s = m_weak.lock();
-      if (!s || !*s->alive || !s->service) return;
-      const auto cat = s->service->catalog();
-      if (!cat || m_catIndex >= cat->entries.size()) return;
-      s->openArchiveEntry(cat->entries[m_catIndex]);
-    });
+    ui::HStack(parent)
+        .ref(m_root)
+        .fixedHeight(T::ControlSize::RowDefault)
+        .padding(T::Space::None, T::Space::Sm)
+        .spacing(T::Space::Sm)
+        .align(FlexAlign::Center)
+        .radius(T::Radius::Md)
+        .hover(ColorRole::HoverOverlay)
+        .also([this](FlexItem* f) {
+          f->setOnClick([this]() {
+            auto s = m_weak.lock();
+            if (!s || !*s->alive || !s->service) return;
+            const auto cat = s->service->catalog();
+            if (!cat || m_catIndex >= cat->entries.size()) return;
+            const auto& entry = cat->entries[m_catIndex];
+            if (entry.kind == luciole::ArchiveEntryKind::Directory) {
+              s->openArchiveEntry(entry);
+            } else {
+              const bool nowChecked = !s->selectedPaths.contains(entry.path);
+              if (nowChecked) s->selectedPaths.insert(entry.path);
+              else s->selectedPaths.erase(entry.path);
+              m_check->setChecked(nowChecked);
+              s->syncFooter();
+            }
+          });
+          f->setOnDoubleClick([this]() {
+            auto s = m_weak.lock();
+            if (!s || !*s->alive || !s->service) return;
+            const auto cat = s->service->catalog();
+            if (!cat || m_catIndex >= cat->entries.size()) return;
+            s->openArchiveEntry(cat->entries[m_catIndex]);
+          });
+        })
+        .children(
+            ui::Check()
+                .ref(m_check)
+                .onToggled([this](bool checked) {
+                  auto s = m_weak.lock();
+                  if (!s || !*s->alive || m_entryPath.empty()) return;
+                  if (checked) s->selectedPaths.insert(m_entryPath);
+                  else s->selectedPaths.erase(m_entryPath);
+                  s->syncFooter();
+                }),
+            ui::Icon()
+                .ref(m_icon)
+                .iconSize(16.0)
+                .color(ColorRole::TextMuted),
+            ui::VStack()
+                .spacing(T::Space::None)
+                .align(FlexAlign::Stretch)
+                .grow(1.0)
+                .children(
+                    ui::Text()
+                        .ref(m_nameLbl)
+                        .fontSize(T::Type::BodySm)
+                        .color(ColorRole::Text)
+                        .elide(TextElide::Middle),
+                    ui::Text()
+                        .ref(m_subLbl)
+                        .fontSize(T::Type::Caption)
+                        .color(ColorRole::TextMuted)
+                        .elide(TextElide::Middle)
+                        .visible(false)),
+            ui::Icon(IconId::Lock)
+                .ref(m_lockIcon)
+                .iconSize(13.0)
+                .color(ColorRole::TextSubtle)
+                .visible(false),
+            ui::Text()
+                .ref(m_sizeLbl)
+                .fontSize(T::Type::Label)
+                .color(ColorRole::TextMuted)
+                .align(TextAlign::End),
+            m_openBtn);
   }
 
   QQuickItem* rootItem() const noexcept override { return m_root; }
@@ -626,60 +622,14 @@ void ArchiveBrowserSession::presentSheet() {
   if (!win || !*alive) return;
 
   const qreal bodyH = std::min<qreal>(500.0, std::max<qreal>(320.0, win->height() - 150.0));
-  auto* body = new FlexItem(FlexDirection::Column);
-  body->setFixedHeight(bodyH);
-  body->setSpacing(Tokens::Space::Md);
-  root = body;
-
-  // 1. Header Summary Card
-  auto* summaryCard = new FlexItem(FlexDirection::Column);
-  summaryCard->setBackground(ColorRole::Surface, Tokens::Radius::Card);
-  summaryCard->setPadding(Tokens::Space::Sm, Tokens::Space::Md);
-  summaryCard->setSpacing(Tokens::Space::Xs);
-
-  auto* titleRow = new FlexItem(FlexDirection::Row);
-  titleRow->setAlign(FlexAlign::Center);
-  titleRow->setSpacing(Tokens::Space::Sm);
-
-  auto* archIcon = new Icon();
-  archIcon->setIcon(IconId::Archive);
-  archIcon->setSize(18.0);
-  archIcon->setColorRole(ColorRole::TextMuted);
-  titleRow->addChild(archIcon, 0.0);
-
-  auto* nameLbl = new Label();
-  nameLbl->setText(archiveName);
-  nameLbl->setFontSize(Tokens::Type::TitleSm);
-  nameLbl->setFontWeight(QFont::DemiBold);
-  nameLbl->setColorRole(ColorRole::Text);
-  nameLbl->setElide(TextElide::Middle);
-  titleRow->addChild(nameLbl, 1.0);
+  std::weak_ptr<ArchiveBrowserSession> weakSelf = shared_from_this();
 
   const BadgeHandles badge = makeBadge(QString{}, ColorRole::SurfaceHigh, ColorRole::TextSecondary);
   badge.root->setVisibleInLayout(false);
   badgeRoot = badge.root;
   badgeLbl = badge.label;
-  titleRow->addChild(badge.root, 0.0);
-  summaryCard->addChild(titleRow, 0.0);
 
-  auto* sumLbl = new Label();
-  sumLbl->setText(QStringLiteral("Inspecting archive…"));
-  sumLbl->setFontSize(Tokens::Type::Label);
-  sumLbl->setColorRole(ColorRole::TextMuted);
-  sumLbl->setElide(TextElide::Right);
-  summaryLbl = sumLbl;
-  summaryCard->addChild(sumLbl, 0.0);
-
-  body->addChild(summaryCard, 0.0);
-
-  // 2. Navigation (Up + BreadcrumbBar) & Search Filter
-  auto* navBar = new FlexItem(FlexDirection::Row);
-  navBar->setAlign(FlexAlign::Center);
-  navBar->setSpacing(Tokens::Space::Xs);
-
-  std::weak_ptr<ArchiveBrowserSession> weakSelf = shared_from_this();
-
-  auto* up = makeIconButton(
+  Button* up = makeIconButton(
       IconId::ArrowUp,
       [weakSelf]() {
         auto s = weakSelf.lock();
@@ -691,151 +641,159 @@ void ArchiveBrowserSession::presentSheet() {
         if (s->list) s->list->scrollToIndex(0);
         s->syncUi();
       },
-      Tokens::ControlSize::Sm, 15.0, ButtonVariant::Ghost);
+      T::ControlSize::Sm, 15.0, ButtonVariant::Ghost);
   up->setEnabled(!currentDir.empty());
   upBtn = up;
-  navBar->addChild(up, 0.0);
 
-  auto* crumbs = new BreadcrumbBar();
-  crumbs->setOnCrumbClicked([weakSelf](int, const QString& id) {
-    auto s = weakSelf.lock();
-    if (!s || !*s->alive) return;
-    s->currentDir = id.toStdString();
-    if (!s->searchQuery.isEmpty()) {
-      s->searchQuery.clear();
-      if (s->searchField) s->searchField->clear();
-    }
-    s->rebuildBreadcrumbs();
-    s->rebuildVisibleEntries();
-    if (s->list) s->list->scrollToIndex(0);
-    s->syncUi();
-  });
-  breadcrumbs = crumbs;
-  navBar->addChild(crumbs, 1.0);
-  body->addChild(navBar, 0.0);
-
-  auto* sf = new SearchField();
-  sf->setPlaceholder(QStringLiteral("Filter files inside archive…"));
-  sf->setShowNavigation(false);
-  if (!searchQuery.isEmpty()) sf->setText(searchQuery);
-  sf->setOnTextChanged([weakSelf](const QString& text) {
-    auto s = weakSelf.lock();
-    if (!s || !*s->alive || s->searchQuery == text) return;
-    s->searchQuery = text;
-    s->rebuildVisibleEntries();
-    s->syncUi();
-  });
-  searchField = sf;
-  body->addChild(sf, 0.0);
-
-  // 3. Inline Error / Status Message
-  auto* msg = new InlineMessage();
-  msg->setTone(MessageTone::Danger);
-  msg->setVisibleInLayout(false);
-  statusMsg = msg;
-  body->addChild(msg, 0.0);
-
-  // 4. Main Content Area (Loading / VirtualList / Empty State)
-  auto* stage = new FlexItem(FlexDirection::Column);
-  stage->setBackground(ColorRole::SurfaceLow, Tokens::Radius::Card);
-  stage->setPadding(Tokens::Space::Xs, Tokens::Space::Xs);
-  stage->setSpacing(Tokens::Space::None);
-  stage->setClip(true);
-
-  auto* loadCol = new FlexItem(FlexDirection::Column);
-  loadCol->setAlign(FlexAlign::Center);
-  loadCol->setJustify(FlexJustify::Center);
-  loadCol->setSpacing(Tokens::Space::Md);
-  loadCol->setPadding(Tokens::Space::Xl, Tokens::Space::Xl);
-
-  auto* sp = new Spinner();
-  sp->setSize(24.0);
-  sp->setColorRole(ColorRole::TextMuted);
-  spinner = sp;
-  loadCol->addChild(sp, 0.0);
-
-  auto* lLbl = new Label();
-  lLbl->setText(QStringLiteral("Reading archive contents…"));
-  lLbl->setFontSize(Tokens::Type::BodySm);
-  lLbl->setColorRole(ColorRole::TextSecondary);
-  loadingLbl = lLbl;
-  loadCol->addChild(lLbl, 0.0);
-
-  auto* pBar = new ProgressBar();
-  pBar->setBarHeight(Tokens::Space::Xs + Tokens::Space::Xxs);
-  pBar->setIndeterminate(true);
-  pBar->setImplicitWidth(240.0);
-  progressBar = pBar;
-  loadCol->addChild(pBar, 0.0);
-
-  loadingWrap = loadCol;
-  stage->addChild(loadCol, 1.0);
-
-  auto* lWrap = new FlexItem(FlexDirection::Column);
-  lWrap->setVisibleInLayout(false);
   auto* vList = new VirtualList();
-  vList->setRowHeight(Tokens::ControlSize::RowDefault);
-  vList->setSpacing(Tokens::Space::Xxs);
+  vList->setRowHeight(T::ControlSize::RowDefault);
+  vList->setSpacing(T::Space::Xxs);
   vList->setRowFactory([weakSelf](QQuickItem* parent) -> std::unique_ptr<VirtualRow> {
     return std::make_unique<ArchiveEntryRow>(parent, weakSelf);
   });
   list = vList;
-  lWrap->addChild(vList, 1.0);
-  listWrap = lWrap;
-  stage->addChild(lWrap, 1.0);
 
-  auto* empty = new StatusPage();
-  empty->setCompact(true);
-  empty->setIcon(IconId::Archive, ColorRole::TextMuted);
-  empty->setTitle(QStringLiteral("Empty Folder"));
-  empty->setVisibleInLayout(false);
-  emptyPage = empty;
-  stage->addChild(empty, 1.0);
-
-  body->addChild(stage, 1.0);
-
-  // 5. Footer Actions
-  auto* footer = new FlexItem(FlexDirection::Row);
-  footer->setAlign(FlexAlign::Center);
-  footer->setSpacing(Tokens::Space::Sm);
-
-  auto* fLbl = new Label();
-  fLbl->setFontSize(Tokens::Type::Caption);
-  fLbl->setColorRole(ColorRole::TextMuted);
-  fLbl->setElide(TextElide::Right);
-  footerStatusLbl = fLbl;
-  footer->addChild(fLbl, 1.0);
-
-  auto* selBtn = new Button();
-  selBtn->setText(QStringLiteral("Extract Selected"));
-  selBtn->setVariant(ButtonVariant::Secondary);
-  selBtn->setFontSize(Tokens::Type::BodySm);
-  selBtn->setControlHeight(Tokens::ControlSize::Md);
-  selBtn->setRadius(Tokens::Radius::Md);
-  selBtn->setEnabled(false);
-  selBtn->setOnClick([weakSelf]() {
-    if (auto s = weakSelf.lock(); s && *s->alive) s->triggerExtract(true);
-  });
-  extractSelBtn = selBtn;
-  footer->addChild(selBtn, 0.0);
-
-  auto* allBtn = new Button();
-  allBtn->setText(QStringLiteral("Extract All Here"));
-  allBtn->setIcon(IconId::Archive);
-  allBtn->setIconSize(14.0);
-  allBtn->setVariant(ButtonVariant::Primary);
-  allBtn->setFontSize(Tokens::Type::BodySm);
-  allBtn->setFontWeight(QFont::DemiBold);
-  allBtn->setControlHeight(Tokens::ControlSize::Md);
-  allBtn->setRadius(Tokens::Radius::Md);
-  allBtn->setEnabled(false);
-  allBtn->setOnClick([weakSelf]() {
-    if (auto s = weakSelf.lock(); s && *s->alive) s->triggerExtract(false);
-  });
-  extractAllBtn = allBtn;
-  footer->addChild(allBtn, 0.0);
-
-  body->addChild(footer, 0.0);
+  FlexItem* body = ui::VStack()
+      .ref(root)
+      .fixedHeight(bodyH)
+      .spacing(T::Space::Md)
+      .children(
+          // 1. Header Summary Card
+          ui::VStack()
+              .bg(ColorRole::Surface, T::Radius::Card)
+              .padding(T::Space::Sm, T::Space::Md)
+              .spacing(T::Space::Xs)
+              .children(
+                  ui::HStack()
+                      .align(FlexAlign::Center)
+                      .spacing(T::Space::Sm)
+                      .children(
+                          ui::Icon(IconId::Archive)
+                              .iconSize(18.0)
+                              .color(ColorRole::TextMuted),
+                          ui::Text(archiveName)
+                              .font(T::Type::TitleSm, QFont::DemiBold)
+                              .color(ColorRole::Text)
+                              .elide(TextElide::Middle)
+                              .grow(1.0),
+                          badge.root),
+                  ui::Text(QStringLiteral("Inspecting archive…"))
+                      .ref(summaryLbl)
+                      .fontSize(T::Type::Label)
+                      .color(ColorRole::TextMuted)
+                      .elide(TextElide::Right)),
+          // 2. Navigation (Up + BreadcrumbBar) & Search Filter
+          ui::HStack()
+              .align(FlexAlign::Center)
+              .spacing(T::Space::Xs)
+              .children(
+                  up,
+                  ui::BreadcrumbBar()
+                      .ref(breadcrumbs)
+                      .onCrumbClicked([weakSelf](int, const QString& id) {
+                        auto s = weakSelf.lock();
+                        if (!s || !*s->alive) return;
+                        s->currentDir = id.toStdString();
+                        if (!s->searchQuery.isEmpty()) {
+                          s->searchQuery.clear();
+                          if (s->searchField) s->searchField->clear();
+                        }
+                        s->rebuildBreadcrumbs();
+                        s->rebuildVisibleEntries();
+                        if (s->list) s->list->scrollToIndex(0);
+                        s->syncUi();
+                      })
+                      .grow(1.0)),
+          ui::SearchField(QStringLiteral("Filter files inside archive…"))
+              .ref(searchField)
+              .showNavigation(false)
+              .also([this](SearchField* sf) {
+                if (!searchQuery.isEmpty()) sf->setText(searchQuery);
+              })
+              .onTextChanged([weakSelf](const QString& text) {
+                auto s = weakSelf.lock();
+                if (!s || !*s->alive || s->searchQuery == text) return;
+                s->searchQuery = text;
+                s->rebuildVisibleEntries();
+                s->syncUi();
+              }),
+          // 3. Inline Error / Status Message
+          ui::InlineMessage()
+              .ref(statusMsg)
+              .tone(MessageTone::Danger)
+              .visible(false),
+          // 4. Main Content Area (Loading / VirtualList / Empty State)
+          ui::VStack()
+              .bg(ColorRole::SurfaceLow, T::Radius::Card)
+              .padding(T::Space::Xs, T::Space::Xs)
+              .spacing(T::Space::None)
+              .clip(true)
+              .grow(1.0)
+              .children(
+                  ui::VStack()
+                      .ref(loadingWrap)
+                      .align(FlexAlign::Center)
+                      .justify(FlexJustify::Center)
+                      .spacing(T::Space::Md)
+                      .padding(T::Space::Xl, T::Space::Xl)
+                      .grow(1.0)
+                      .children(
+                          ui::Spinner(24.0)
+                              .ref(spinner)
+                              .color(ColorRole::TextMuted),
+                          ui::Text(QStringLiteral("Reading archive contents…"))
+                              .ref(loadingLbl)
+                              .fontSize(T::Type::BodySm)
+                              .color(ColorRole::TextSecondary),
+                          ui::ProgressBar()
+                              .ref(progressBar)
+                              .barHeight(T::Space::Xs + T::Space::Xxs)
+                              .indeterminate(true)
+                              .width(240.0)),
+                  ui::VStack()
+                      .ref(listWrap)
+                      .visible(false)
+                      .grow(1.0)
+                      .children(ui::Child(vList, 1.0)),
+                  ui::StatusPage(QStringLiteral("Empty Folder"))
+                      .ref(emptyPage)
+                      .compact(true)
+                      .icon(IconId::Archive, ColorRole::TextMuted)
+                      .visible(false)
+                      .grow(1.0)),
+          // 5. Footer Actions
+          ui::HStack()
+              .align(FlexAlign::Center)
+              .spacing(T::Space::Sm)
+              .children(
+                  ui::Text()
+                      .ref(footerStatusLbl)
+                      .fontSize(T::Type::Caption)
+                      .color(ColorRole::TextMuted)
+                      .elide(TextElide::Right)
+                      .grow(1.0),
+                  ui::Btn(QStringLiteral("Extract Selected"))
+                      .ref(extractSelBtn)
+                      .variant(ButtonVariant::Secondary)
+                      .font(T::Type::BodySm, QFont::Normal)
+                      .controlHeight(T::ControlSize::Md)
+                      .radius(T::Radius::Md)
+                      .enabled(false)
+                      .onClick([weakSelf]() {
+                        if (auto s = weakSelf.lock(); s && *s->alive) s->triggerExtract(true);
+                      }),
+                  ui::Btn(QStringLiteral("Extract All Here"))
+                      .ref(extractAllBtn)
+                      .icon(IconId::Archive)
+                      .iconSize(14.0)
+                      .variant(ButtonVariant::Primary)
+                      .font(T::Type::BodySm, QFont::DemiBold)
+                      .controlHeight(T::ControlSize::Md)
+                      .radius(T::Radius::Md)
+                      .enabled(false)
+                      .onClick([weakSelf]() {
+                        if (auto s = weakSelf.lock(); s && *s->alive) s->triggerExtract(false);
+                      })));
 
   rebuildVisibleEntries();
   syncUi();
