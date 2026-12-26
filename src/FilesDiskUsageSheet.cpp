@@ -3,6 +3,7 @@
 #include "FileEngine.hpp"
 #include "FileTypes.h"
 #include "fs/disk_usage.h"
+#include "lerp/kit/UI.hpp"
 
 #include <QFileInfo>
 #include <QLocale>
@@ -17,6 +18,7 @@
 #include <vector>
 
 using namespace lerp::kit;
+namespace T = lerp::kit::Tokens;
 
 namespace lerp::files {
 
@@ -244,49 +246,6 @@ class DiskUsageRow final : public VirtualRow {
 public:
   DiskUsageRow(QQuickItem* parent, std::weak_ptr<DiskUsageSession> weakSession)
       : m_weak(std::move(weakSession)) {
-    m_root = new FlexItem(FlexDirection::Row, parent);
-    m_root->setFixedHeight(Tokens::ControlSize::RowSpacious);
-    m_root->setPadding(Tokens::Space::Xs, Tokens::Space::Sm);
-    m_root->setSpacing(Tokens::Space::Sm);
-    m_root->setAlign(FlexAlign::Center);
-    m_root->setRadius(Tokens::Radius::Md);
-    m_root->setHoverRole(ColorRole::HoverOverlay);
-
-    m_icon = new Icon();
-    m_icon->setSize(18.0);
-    m_icon->setColorRole(ColorRole::TextMuted);
-    m_root->addChild(m_icon, 0.0);
-
-    auto* midCol = new FlexItem(FlexDirection::Column);
-    midCol->setSpacing(Tokens::Space::Xs);
-    midCol->setAlign(FlexAlign::Stretch);
-
-    auto* topRow = new FlexItem(FlexDirection::Row);
-    topRow->setAlign(FlexAlign::Center);
-    topRow->setSpacing(Tokens::Space::Sm);
-
-    m_nameLbl = new Label();
-    m_nameLbl->setFontSize(Tokens::Type::BodySm);
-    m_nameLbl->setColorRole(ColorRole::Text);
-    m_nameLbl->setElide(TextElide::Middle);
-    topRow->addChild(m_nameLbl, 1.0);
-
-    m_sizeLbl = new Label();
-    m_sizeLbl->setFontSize(Tokens::Type::Label);
-    m_sizeLbl->setColorRole(ColorRole::TextSecondary);
-    m_sizeLbl->setTextAlign(TextAlign::End);
-    topRow->addChild(m_sizeLbl, 0.0);
-
-    midCol->addChild(topRow, 0.0);
-
-    m_bar = new UsageBar();
-    m_bar->setBarHeight(Tokens::Space::Xs);
-    m_bar->setColorRole(ColorRole::Accent);
-    m_bar->setTrackRole(ColorRole::SurfaceHighest);
-    midCol->addChild(m_bar, 0.0);
-
-    m_root->addChild(midCol, 1.0);
-
     m_openBtn = makeIconButton(
         IconId::Folder,
         [this]() {
@@ -298,8 +257,7 @@ public:
               : QFileInfo(itemPath).absolutePath();
           s->openFolderPath(targetDir);
         },
-        Tokens::ControlSize::Sm, 14.0, ButtonVariant::Ghost);
-    m_root->addChild(m_openBtn, 0.0);
+        T::ControlSize::Sm, 14.0, ButtonVariant::Ghost);
 
     m_trashBtn = makeIconButton(
         IconId::Trash,
@@ -309,17 +267,56 @@ public:
           const QString itemPath = FileEngine::localPathFromLocation(s->tree->locationOf(m_nodeIdx));
           s->cb.onTrashItem(itemPath);
         },
-        Tokens::ControlSize::Sm, 14.0, ButtonVariant::Ghost);
+        T::ControlSize::Sm, 14.0, ButtonVariant::Ghost);
     m_trashBtn->setVisibleInLayout(false);
-    m_root->addChild(m_trashBtn, 0.0);
 
-    m_root->setOnClick([this]() {
-      auto s = m_weak.lock();
-      if (!s || !*s->alive || !s->tree || m_nodeIdx >= s->tree->nodes.size()) return;
-      if (s->tree->nodes[m_nodeIdx].directory()) {
-        s->navigateToNode(m_nodeIdx);
-      }
-    });
+    ui::HStack(parent)
+        .ref(m_root)
+        .fixedHeight(T::ControlSize::RowSpacious)
+        .padding(T::Space::Xs, T::Space::Sm)
+        .spacing(T::Space::Sm)
+        .align(FlexAlign::Center)
+        .radius(T::Radius::Md)
+        .hover(ColorRole::HoverOverlay)
+        .onClick([this]() {
+          auto s = m_weak.lock();
+          if (!s || !*s->alive || !s->tree || m_nodeIdx >= s->tree->nodes.size()) return;
+          if (s->tree->nodes[m_nodeIdx].directory()) {
+            s->navigateToNode(m_nodeIdx);
+          }
+        })
+        .children(
+            ui::Icon()
+                .ref(m_icon)
+                .iconSize(18.0)
+                .color(ColorRole::TextMuted),
+            ui::VStack()
+                .spacing(T::Space::Xs)
+                .align(FlexAlign::Stretch)
+                .grow(1.0)
+                .children(
+                    ui::HStack()
+                        .align(FlexAlign::Center)
+                        .spacing(T::Space::Sm)
+                        .children(
+                            ui::Text()
+                                .ref(m_nameLbl)
+                                .fontSize(T::Type::BodySm)
+                                .color(ColorRole::Text)
+                                .elide(TextElide::Middle)
+                                .grow(1.0),
+                            ui::Text()
+                                .ref(m_sizeLbl)
+                                .fontSize(T::Type::Label)
+                                .color(ColorRole::TextSecondary)
+                                .align(TextAlign::End)),
+                    ui::UsageBar()
+                        .ref(m_bar)
+                        .barHeight(T::Space::Xs)
+                        .color(ColorRole::Accent)
+                        .track(ColorRole::SurfaceHighest)),
+            m_openBtn,
+            m_trashBtn);
   }
 
   QQuickItem* rootItem() const noexcept override { return m_root; }
@@ -378,97 +375,9 @@ void showDiskUsageSheet(Window* win, const QString& rootPath, DiskUsageCallbacks
   session->service = std::make_shared<luciole::DiskUsageService>();
 
   const qreal bodyH = std::min<qreal>(520.0, std::max<qreal>(340.0, win->height() - 150.0));
-  auto* body = new FlexItem(FlexDirection::Column);
-  body->setFixedHeight(bodyH);
-  body->setSpacing(Tokens::Space::Md);
-  session->root = body;
-
   std::weak_ptr<DiskUsageSession> weakSession = session;
 
-  // 1. Live Scanning Panel
-  auto* scanWrap = new FlexItem(FlexDirection::Column);
-  scanWrap->setAlign(FlexAlign::Center);
-  scanWrap->setJustify(FlexJustify::Center);
-  scanWrap->setSpacing(Tokens::Space::Md);
-  scanWrap->setPadding(Tokens::Space::Hero, Tokens::Space::Xl);
-
-  auto* sp = new Spinner();
-  sp->setSize(28.0);
-  sp->setColorRole(ColorRole::TextMuted);
-  session->spinner = sp;
-  scanWrap->addChild(sp, 0.0);
-
-  auto* scanTitle = new Label();
-  scanTitle->setText(QStringLiteral("Analyzing %1…").arg(formatFolderTitle(rootPath)));
-  scanTitle->setFontSize(Tokens::Type::TitleSm);
-  scanTitle->setFontWeight(QFont::DemiBold);
-  scanTitle->setColorRole(ColorRole::Text);
-  scanTitle->setElide(TextElide::Middle);
-  scanWrap->addChild(scanTitle, 0.0);
-
-  auto* scanStats = new Label();
-  scanStats->setText(QStringLiteral("Starting scan…"));
-  scanStats->setFontSize(Tokens::Type::Label);
-  scanStats->setColorRole(ColorRole::TextMuted);
-  session->scanStatsLbl = scanStats;
-  scanWrap->addChild(scanStats, 0.0);
-
-  auto* bar = new ProgressBar();
-  bar->setBarHeight(Tokens::Space::Xs + Tokens::Space::Xxs);
-  bar->setIndeterminate(true);
-  bar->setImplicitWidth(280.0);
-  session->scanBar = bar;
-  scanWrap->addChild(bar, 0.0);
-
-  auto* stop = new Button();
-  stop->setText(QStringLiteral("Stop"));
-  stop->setVariant(ButtonVariant::Secondary);
-  stop->setFontSize(Tokens::Type::BodySm);
-  stop->setControlHeight(Tokens::ControlSize::Md);
-  stop->setRadius(Tokens::Radius::Md);
-  stop->setOnClick([weakSession]() {
-    if (auto s = weakSession.lock(); s && *s->alive && s->service) {
-      s->service->cancel();
-    }
-  });
-  session->stopBtn = stop;
-  scanWrap->addChild(stop, 0.0);
-
-  session->scanningWrap = scanWrap;
-  body->addChild(scanWrap, 1.0);
-
-  // 2. Error / Unsupported StatusPage
-  auto* errPage = new StatusPage();
-  errPage->setCompact(true);
-  errPage->setIcon(IconId::HardDrive, ColorRole::TextMuted);
-  errPage->setTitle(QStringLiteral("Disk Usage Unavailable"));
-  errPage->setPrimaryAction(QStringLiteral("Scan Again"), [weakSession]() {
-    if (auto s = weakSession.lock(); s && *s->alive && s->service) {
-      s->tree.reset();
-      s->service->start(FileEngine::locationFromLocalPath(s->rootPath));
-    }
-  });
-  errPage->setVisibleInLayout(false);
-  session->errorPage = errPage;
-  body->addChild(errPage, 1.0);
-
-  // 3. Results Container (Header Card + Partial Warning + VirtualList)
-  auto* resWrap = new FlexItem(FlexDirection::Column);
-  resWrap->setSpacing(Tokens::Space::Md);
-  resWrap->setVisibleInLayout(false);
-  session->resultWrap = resWrap;
-
-  // Header Card
-  auto* hdrCard = new FlexItem(FlexDirection::Column);
-  hdrCard->setBackground(ColorRole::Surface, Tokens::Radius::Card);
-  hdrCard->setPadding(Tokens::Space::Sm, Tokens::Space::Md);
-  hdrCard->setSpacing(Tokens::Space::Xs);
-
-  auto* pathRow = new FlexItem(FlexDirection::Row);
-  pathRow->setAlign(FlexAlign::Center);
-  pathRow->setSpacing(Tokens::Space::Xs);
-
-  auto* up = makeIconButton(
+  Button* up = makeIconButton(
       IconId::ArrowUp,
       [weakSession]() {
         auto s = weakSession.lock();
@@ -478,25 +387,11 @@ void showDiskUsageSheet(Window* win, const QString& rootPath, DiskUsageCallbacks
           s->navigateToNode(parentIdx);
         }
       },
-      Tokens::ControlSize::Sm, 15.0, ButtonVariant::Ghost);
+      T::ControlSize::Sm, 15.0, ButtonVariant::Ghost);
   up->setEnabled(false);
   session->upBtn = up;
-  pathRow->addChild(up, 0.0);
 
-  auto* crumbs = new BreadcrumbBar();
-  crumbs->setOnCrumbClicked([weakSession](int, const QString& id) {
-    auto s = weakSession.lock();
-    if (!s || !*s->alive || !s->tree) return;
-    bool ok = false;
-    const std::uint32_t idx = id.toUInt(&ok);
-    if (ok && idx < s->tree->nodes.size()) {
-      s->navigateToNode(idx);
-    }
-  });
-  session->breadcrumbs = crumbs;
-  pathRow->addChild(crumbs, 1.0);
-
-  auto* rescanBtn = makeIconButton(
+  Button* rescanBtn = makeIconButton(
       IconId::Refresh,
       [weakSession]() {
         if (auto s = weakSession.lock(); s && *s->alive && s->service) {
@@ -504,113 +399,173 @@ void showDiskUsageSheet(Window* win, const QString& rootPath, DiskUsageCallbacks
           s->service->start(FileEngine::locationFromLocalPath(s->rootPath));
         }
       },
-      Tokens::ControlSize::Sm, 14.0, ButtonVariant::Ghost);
-  pathRow->addChild(rescanBtn, 0.0);
-  hdrCard->addChild(pathRow, 0.0);
+      T::ControlSize::Sm, 14.0, ButtonVariant::Ghost);
 
-  auto* statsRow = new FlexItem(FlexDirection::Row);
-  statsRow->setAlign(FlexAlign::Center);
-  statsRow->setSpacing(Tokens::Space::Md);
-
-  auto* sizeLbl = new Label();
-  sizeLbl->setText(QStringLiteral("0 B"));
-  sizeLbl->setFontSize(Tokens::Type::Title);
-  sizeLbl->setFontWeight(QFont::Bold);
-  sizeLbl->setColorRole(ColorRole::Text);
-  session->sizeMetricLbl = sizeLbl;
-  statsRow->addChild(sizeLbl, 0.0);
-
-  auto* cntLbl = new Label();
-  cntLbl->setFontSize(Tokens::Type::Label);
-  cntLbl->setColorRole(ColorRole::TextMuted);
-  cntLbl->setElide(TextElide::Right);
-  session->countsLbl = cntLbl;
-  statsRow->addChild(cntLbl, 1.0);
-
-  hdrCard->addChild(statsRow, 0.0);
-  resWrap->addChild(hdrCard, 0.0);
-
-  // Partial-scan warning InlineMessage
-  auto* warn = new InlineMessage();
-  warn->setTone(MessageTone::Warning);
-  warn->setVisibleInLayout(false);
-  session->partialMsg = warn;
-  resWrap->addChild(warn, 0.0);
-
-  // List Stage
-  auto* stage = new FlexItem(FlexDirection::Column);
-  stage->setBackground(ColorRole::SurfaceLow, Tokens::Radius::Card);
-  stage->setPadding(Tokens::Space::Xs, Tokens::Space::Xs);
-  stage->setClip(true);
-
-  auto* lWrap = new FlexItem(FlexDirection::Column);
   auto* vList = new VirtualList();
-  vList->setRowHeight(Tokens::ControlSize::RowSpacious);
-  vList->setSpacing(Tokens::Space::Xxs);
+  vList->setRowHeight(T::ControlSize::RowSpacious);
+  vList->setSpacing(T::Space::Xxs);
   vList->setRowFactory([weakSession](QQuickItem* parent) -> std::unique_ptr<VirtualRow> {
     return std::make_unique<DiskUsageRow>(parent, weakSession);
   });
   session->list = vList;
-  lWrap->addChild(vList, 1.0);
-  session->listWrap = lWrap;
-  stage->addChild(lWrap, 1.0);
 
-  auto* empty = new StatusPage();
-  empty->setCompact(true);
-  empty->setIcon(IconId::Folder, ColorRole::TextMuted);
-  empty->setTitle(QStringLiteral("Empty Folder"));
-  empty->setDescription(QStringLiteral("No files or subfolders with allocated space here."));
-  empty->setVisibleInLayout(false);
-  session->emptyPage = empty;
-  stage->addChild(empty, 1.0);
-
-  resWrap->addChild(stage, 1.0);
-  body->addChild(resWrap, 1.0);
-
-  // 4. Footer Row
-  auto* footer = new FlexItem(FlexDirection::Row);
-  footer->setAlign(FlexAlign::Center);
-  footer->setSpacing(Tokens::Space::Sm);
-
-  auto* fLbl = new Label();
-  fLbl->setText(rootPath);
-  fLbl->setFontSize(Tokens::Type::Caption);
-  fLbl->setColorRole(ColorRole::TextMuted);
-  fLbl->setElide(TextElide::Left);
-  session->footerInfoLbl = fLbl;
-  footer->addChild(fLbl, 1.0);
-
-  auto* openBtn = new Button();
-  openBtn->setText(QStringLiteral("Open in Files"));
-  openBtn->setIcon(IconId::Folder);
-  openBtn->setIconSize(14.0);
-  openBtn->setVariant(ButtonVariant::Secondary);
-  openBtn->setFontSize(Tokens::Type::BodySm);
-  openBtn->setControlHeight(Tokens::ControlSize::Md);
-  openBtn->setRadius(Tokens::Radius::Md);
-  openBtn->setEnabled(false);
-  openBtn->setOnClick([weakSession]() {
-    auto s = weakSession.lock();
-    if (!s || !*s->alive || !s->tree) return;
-    s->openFolderPath(FileEngine::localPathFromLocation(s->tree->locationOf(s->currentNodeIdx)));
-  });
-  session->openCurrentBtn = openBtn;
-  footer->addChild(openBtn, 0.0);
-
-  auto* closeBtn = new Button();
-  closeBtn->setText(QStringLiteral("Close"));
-  closeBtn->setVariant(ButtonVariant::Subtle);
-  closeBtn->setFontSize(Tokens::Type::BodySm);
-  closeBtn->setControlHeight(Tokens::ControlSize::Md);
-  closeBtn->setRadius(Tokens::Radius::Md);
-  closeBtn->setOnClick([weakSession]() {
-    if (auto s = weakSession.lock(); s && s->win) {
-      s->win->hideOverlay();
-    }
-  });
-  footer->addChild(closeBtn, 0.0);
-
-  body->addChild(footer, 0.0);
+  FlexItem* body = ui::VStack()
+      .ref(session->root)
+      .fixedHeight(bodyH)
+      .spacing(T::Space::Md)
+      .children(
+          // 1. Live Scanning Panel
+          ui::VStack()
+              .ref(session->scanningWrap)
+              .align(FlexAlign::Center)
+              .justify(FlexJustify::Center)
+              .spacing(T::Space::Md)
+              .padding(T::Space::Hero, T::Space::Xl)
+              .grow(1.0)
+              .children(
+                  ui::Spinner(28.0)
+                      .ref(session->spinner)
+                      .color(ColorRole::TextMuted),
+                  ui::Text(QStringLiteral("Analyzing %1…").arg(formatFolderTitle(rootPath)))
+                      .font(T::Type::TitleSm, QFont::DemiBold)
+                      .color(ColorRole::Text)
+                      .elide(TextElide::Middle),
+                  ui::Text(QStringLiteral("Starting scan…"))
+                      .ref(session->scanStatsLbl)
+                      .fontSize(T::Type::Label)
+                      .color(ColorRole::TextMuted),
+                  ui::ProgressBar()
+                      .ref(session->scanBar)
+                      .barHeight(T::Space::Xs + T::Space::Xxs)
+                      .indeterminate(true)
+                      .width(280.0),
+                  ui::Btn(QStringLiteral("Stop"))
+                      .ref(session->stopBtn)
+                      .variant(ButtonVariant::Secondary)
+                      .font(T::Type::BodySm, QFont::Normal)
+                      .controlHeight(T::ControlSize::Md)
+                      .radius(T::Radius::Md)
+                      .onClick([weakSession]() {
+                        if (auto s = weakSession.lock(); s && *s->alive && s->service) {
+                          s->service->cancel();
+                        }
+                      })),
+          // 2. Error / Unsupported StatusPage
+          ui::StatusPage(QStringLiteral("Disk Usage Unavailable"))
+              .ref(session->errorPage)
+              .compact(true)
+              .icon(IconId::HardDrive, ColorRole::TextMuted)
+              .primaryAction(QStringLiteral("Scan Again"), [weakSession]() {
+                if (auto s = weakSession.lock(); s && *s->alive && s->service) {
+                  s->tree.reset();
+                  s->service->start(FileEngine::locationFromLocalPath(s->rootPath));
+                }
+              })
+              .visible(false)
+              .grow(1.0),
+          // 3. Results Container (Header Card + Partial Warning + VirtualList)
+          ui::VStack()
+              .ref(session->resultWrap)
+              .spacing(T::Space::Md)
+              .visible(false)
+              .grow(1.0)
+              .children(
+                  // Header Card
+                  ui::VStack()
+                      .bg(ColorRole::Surface, T::Radius::Card)
+                      .padding(T::Space::Sm, T::Space::Md)
+                      .spacing(T::Space::Xs)
+                      .children(
+                          ui::HStack()
+                              .align(FlexAlign::Center)
+                              .spacing(T::Space::Xs)
+                              .children(
+                                  up,
+                                  ui::BreadcrumbBar()
+                                      .ref(session->breadcrumbs)
+                                      .onCrumbClicked([weakSession](int, const QString& id) {
+                                        auto s = weakSession.lock();
+                                        if (!s || !*s->alive || !s->tree) return;
+                                        bool ok = false;
+                                        const std::uint32_t idx = id.toUInt(&ok);
+                                        if (ok && idx < s->tree->nodes.size()) {
+                                          s->navigateToNode(idx);
+                                        }
+                                      })
+                                      .grow(1.0),
+                                  rescanBtn),
+                          ui::HStack()
+                              .align(FlexAlign::Center)
+                              .spacing(T::Space::Md)
+                              .children(
+                                  ui::Text(QStringLiteral("0 B"))
+                                      .ref(session->sizeMetricLbl)
+                                      .font(T::Type::Title, QFont::Bold)
+                                      .color(ColorRole::Text),
+                                  ui::Text()
+                                      .ref(session->countsLbl)
+                                      .fontSize(T::Type::Label)
+                                      .color(ColorRole::TextMuted)
+                                      .elide(TextElide::Right)
+                                      .grow(1.0))),
+                  // Partial-scan warning InlineMessage
+                  ui::InlineMessage()
+                      .ref(session->partialMsg)
+                      .tone(MessageTone::Warning)
+                      .visible(false),
+                  // List Stage
+                  ui::VStack()
+                      .bg(ColorRole::SurfaceLow, T::Radius::Card)
+                      .padding(T::Space::Xs, T::Space::Xs)
+                      .clip(true)
+                      .grow(1.0)
+                      .children(
+                          ui::VStack()
+                              .ref(session->listWrap)
+                              .grow(1.0)
+                              .children(ui::Child(vList, 1.0)),
+                          ui::StatusPage(QStringLiteral("Empty Folder"),
+                                         QStringLiteral("No files or subfolders with allocated space here."))
+                              .ref(session->emptyPage)
+                              .compact(true)
+                              .icon(IconId::Folder, ColorRole::TextMuted)
+                              .visible(false)
+                              .grow(1.0))),
+          // 4. Footer Row
+          ui::HStack()
+              .align(FlexAlign::Center)
+              .spacing(T::Space::Sm)
+              .children(
+                  ui::Text(rootPath)
+                      .ref(session->footerInfoLbl)
+                      .fontSize(T::Type::Caption)
+                      .color(ColorRole::TextMuted)
+                      .elide(TextElide::Left)
+                      .grow(1.0),
+                  ui::Btn(QStringLiteral("Open in Files"))
+                      .ref(session->openCurrentBtn)
+                      .icon(IconId::Folder)
+                      .iconSize(14.0)
+                      .variant(ButtonVariant::Secondary)
+                      .font(T::Type::BodySm, QFont::Normal)
+                      .controlHeight(T::ControlSize::Md)
+                      .radius(T::Radius::Md)
+                      .enabled(false)
+                      .onClick([weakSession]() {
+                        auto s = weakSession.lock();
+                        if (!s || !*s->alive || !s->tree) return;
+                        s->openFolderPath(FileEngine::localPathFromLocation(s->tree->locationOf(s->currentNodeIdx)));
+                      }),
+                  ui::Btn(QStringLiteral("Close"))
+                      .variant(ButtonVariant::Subtle)
+                      .font(T::Type::BodySm, QFont::Normal)
+                      .controlHeight(T::ControlSize::Md)
+                      .radius(T::Radius::Md)
+                      .onClick([weakSession]() {
+                        if (auto s = weakSession.lock(); s && s->win) {
+                          s->win->hideOverlay();
+                        }
+                      })));
 
   auto alive = session->alive;
   session->service->setChangedCallback([weakSession, alive]() {
