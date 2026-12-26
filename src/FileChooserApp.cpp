@@ -1,10 +1,7 @@
-// Pure C++23 XDG FileChooser v4 dialog on liblerpkit.
-// Reuses FileTypes + GioHelpers + IconThemeCache + VolumeHelpers + ThumbnailPool.
-// Supports OpenFile (single/multi/directory), SaveFile (overwrite confirmation), SaveFiles,
-// XDG filters (glob & MIME), XDG choices (dropdowns & checkboxes), Grid/List views,
-// inline search, editable Ctrl+L path bar, New Folder modal, and F8 Preview pane.
+// XDG Desktop Portal FileChooser v4 dialog (open/save, filters, choices, list/grid views, preview).
 #include "FileChooserApp.hpp"
 #include "lerp/kit/AppEntry.hpp"
+#include "lerp/kit/UI.hpp"
 
 #include <QDir>
 #include <QEvent>
@@ -22,6 +19,7 @@
 #include <utility>
 
 using namespace lerp::kit;
+namespace T = lerp::kit::Tokens;
 
 namespace lerp::files {
 
@@ -434,24 +432,16 @@ bool FileChooserApp::handleViewKeyPress(int key, Qt::KeyboardModifiers mods, con
 
 void FileChooserApp::openChoicesPopover(Button* anchorBtn) {
   constexpr qreal kPopW = 310.0;
-  auto* pop = new FlexItem(FlexDirection::Column);
-  pop->setBackground(ColorRole::PopoverBg, Tokens::Radius::Card);
-  pop->setPadding(Tokens::Space::Md, Tokens::Space::Md);
-  pop->setSpacing(Tokens::Space::Sm);
-  pop->setFixedWidth(kPopW);
-
-  auto* grp = new PreferencesGroup();
-  grp->setTitle(QStringLiteral("Options"));
+  PreferencesGroup* grp = ui::PreferencesGroup(QStringLiteral("Options"));
   for (std::size_t i = 0; i < m_spec.choices.size(); ++i) {
     const auto& ch = m_spec.choices[i];
     if (ch.options.empty()) {
-      auto* row = new CheckRow();
-      row->setTitle(ch.label);
-      row->setChecked(ch.value == QLatin1String("true"));
-      row->setOnToggled([this, i](bool on) {
-        m_spec.choices[i].value = on ? QStringLiteral("true") : QStringLiteral("false");
-      });
-      grp->addRow(row);
+      grp->addRow(
+          ui::CheckRow(ch.label)
+              .checked(ch.value == QLatin1String("true"))
+              .onToggled([this, i](bool on) {
+                m_spec.choices[i].value = on ? QStringLiteral("true") : QStringLiteral("false");
+              }));
     } else {
       std::vector<QString> labels;
       int curIdx = 0;
@@ -459,29 +449,34 @@ void FileChooserApp::openChoicesPopover(Button* anchorBtn) {
         labels.push_back(ch.options[static_cast<std::size_t>(k)].label);
         if (ch.options[static_cast<std::size_t>(k)].id == ch.value) curIdx = k;
       }
-      auto* row = new ComboRow();
-      row->setTitle(ch.label);
-      row->setOptions(labels);
-      row->setSelectedIndex(curIdx);
-      row->setComboWidth(148.0);
-      row->setOnChanged([this, i](int k) {
-        if (k >= 0 && k < static_cast<int>(m_spec.choices[i].options.size())) {
-          m_spec.choices[i].value = m_spec.choices[i].options[static_cast<std::size_t>(k)].id;
-        }
-      });
-      grp->addRow(row);
+      grp->addRow(
+          ui::ComboRow(ch.label)
+              .options(labels)
+              .selectedIndex(curIdx)
+              .comboWidth(148.0)
+              .onChanged([this, i](int k) {
+                if (k >= 0 && k < static_cast<int>(m_spec.choices[i].options.size())) {
+                  m_spec.choices[i].value = m_spec.choices[i].options[static_cast<std::size_t>(k)].id;
+                }
+              }));
     }
   }
-  pop->addChild(grp, 0.0);
+
+  FlexItem* pop = ui::VStack()
+      .bg(ColorRole::PopoverBg, T::Radius::Card)
+      .padding(T::Space::Md, T::Space::Md)
+      .spacing(T::Space::Sm)
+      .fixedWidth(kPopW)
+      .children(grp);
 
   pop->relayout(true);
   const qreal popH = std::max<qreal>(80.0, pop->implicitHeight());
   const QPointF anchor = anchorBtn->mapToScene(QPointF(0.0, 0.0));
-  const qreal clampedX = std::clamp(anchor.x(), Tokens::Space::Md,
-                                    std::max<qreal>(Tokens::Space::Md, m_win->width() - kPopW - Tokens::Space::Md));
-  const qreal preferredY = anchor.y() - popH - Tokens::Space::Sm;
-  const qreal clampedY = std::clamp(preferredY, Tokens::Space::Md,
-                                    std::max<qreal>(Tokens::Space::Md, m_win->height() - popH - Tokens::Space::Md));
+  const qreal clampedX = std::clamp(anchor.x(), T::Space::Md,
+                                    std::max<qreal>(T::Space::Md, m_win->width() - kPopW - T::Space::Md));
+  const qreal preferredY = anchor.y() - popH - T::Space::Sm;
+  const qreal clampedY = std::clamp(preferredY, T::Space::Md,
+                                    std::max<qreal>(T::Space::Md, m_win->height() - popH - T::Space::Md));
   m_win->showOverlay(pop, QPointF(clampedX, clampedY), false);
 }
 
@@ -735,7 +730,7 @@ void FileChooserApp::onItemDoubleClicked(int index) {
 }
 
 void FileChooserApp::syncAcceptState() {
-  auto sortTxt = [this](const char* base, SortKey k) {
+  auto sortTxt = [this](const char* base, SortKey k) -> QString {
     if (m_sortKey != k) return QString::fromUtf8(base);
     return (m_sortAsc ? QStringLiteral("↑ ") : QStringLiteral("↓ ")) + QString::fromUtf8(base);
   };
