@@ -5,6 +5,7 @@
 #include "FilesArchiveBrowser.hpp"
 #include "FilesDiskUsageSheet.hpp"
 #include "FilesPermissionsSheet.hpp"
+#include "lerp/kit/UI.hpp"
 
 #include <QDir>
 #include <QFile>
@@ -21,6 +22,7 @@
 #include <utility>
 
 using namespace lerp::kit;
+namespace T = lerp::kit::Tokens;
 
 namespace lerp::files {
 
@@ -78,142 +80,114 @@ QString FilesApp::formatFriendlyDateTime(const QDateTime& dt) {
 
 FlexItem* FilesApp::makePropsHero(const QImage& heroImg, IconId fallbackIcon,
                                   const QString& title, const QString& subtitle) {
-  auto* hero = new FlexItem(FlexDirection::Column);
-  hero->setAlign(FlexAlign::Center);
-  hero->setSpacing(Tokens::Space::Xs);
-  hero->setPadding(Tokens::Space::None, Tokens::Space::Sm);
-
+  ImageView* img = nullptr;
   if (!heroImg.isNull()) {
-    auto* img = new ImageView();
+    img = new ImageView();
     img->setFit(ImageFit::Contain);
     img->setFixedSize(64.0, 64.0);
     img->setImage(heroImg);
-    hero->addChild(img, 0.0);
-  } else {
-    auto* iconBox = new FlexItem(FlexDirection::Row);
-    iconBox->setFixedWidth(56.0);
-    iconBox->setFixedHeight(56.0);
-    iconBox->setBackground(ColorRole::Surface, Tokens::Radius::Card);
-    iconBox->setAlign(FlexAlign::Center);
-    iconBox->setJustify(FlexJustify::Center);
-    auto* ic = new Icon();
-    ic->setIcon(fallbackIcon);
-    ic->setSize(28.0);
-    ic->setColorRole(ColorRole::TextMuted);
-    iconBox->addChild(ic, 0.0);
-    hero->addChild(iconBox, 0.0);
   }
 
-  auto* ttl = new Label();
-  ttl->setText(title);
-  ttl->setFontSize(Tokens::Type::TitleLg);
-  ttl->setFontWeight(QFont::Bold);
-  ttl->setColorRole(ColorRole::Text);
-  ttl->setTextAlign(TextAlign::Center);
-  ttl->setElide(TextElide::Middle);
-  hero->addChild(ttl, 0.0);
-
-  if (!subtitle.isEmpty()) {
-    auto* sub = new Label();
-    sub->setText(subtitle);
-    sub->setFontSize(Tokens::Type::BodySm);
-    sub->setColorRole(ColorRole::TextMuted);
-    sub->setTextAlign(TextAlign::Center);
-    sub->setElide(TextElide::Right);
-    hero->addChild(sub, 0.0);
-  }
-  return hero;
+  return ui::VStack()
+      .align(FlexAlign::Center)
+      .spacing(T::Space::Xs)
+      .padding(T::Space::None, T::Space::Sm)
+      .children(
+          ui::When(img != nullptr, [img]() { return ui::Child(img); }),
+          ui::When(img == nullptr, [fallbackIcon]() {
+            return ui::HStack()
+                .fixedSize(56.0, 56.0)
+                .bg(ColorRole::Surface, T::Radius::Card)
+                .align(FlexAlign::Center)
+                .justify(FlexJustify::Center)
+                .children(
+                    ui::Icon(fallbackIcon)
+                        .iconSize(28.0)
+                        .color(ColorRole::TextMuted));
+          }),
+          ui::Text(title)
+              .font(T::Type::TitleLg, QFont::Bold)
+              .color(ColorRole::Text)
+              .align(TextAlign::Center)
+              .elide(TextElide::Middle),
+          ui::When(!subtitle.isEmpty(), [&subtitle]() {
+            return ui::Text(subtitle)
+                .fontSize(T::Type::BodySm)
+                .color(ColorRole::TextMuted)
+                .align(TextAlign::Center)
+                .elide(TextElide::Right);
+          }));
 }
 
 ActionRow* FilesApp::addPropsRow(PreferencesGroup* group, const QString& title, const QString& value,
                                  QQuickItem* suffix) {
   if (value.isEmpty()) return nullptr;
-  auto* row = new ActionRow();
-  row->setTitle(title);
-  row->setSubtitle(value);
-  if (suffix) row->addSuffix(suffix);
+  ActionRow* row = ui::Row(title)
+      .subtitle(value)
+      .suffix(suffix);
   group->addRow(row);
   return row;
 }
 
 FlexItem* FilesApp::buildStorageUsageCard(std::int64_t bytesTotal, std::int64_t bytesUsed, std::int64_t bytesFree,
                                           const QString& cleanBlockDev) {
-  auto* box = new FlexItem(FlexDirection::Column);
-  box->setBackground(ColorRole::Surface, Tokens::Radius::Card);
-  box->setPadding(Tokens::Space::Md, Tokens::Space::Lg);
-  box->setSpacing(Tokens::Space::Sm + Tokens::Space::Xxs);
-
   const double pct = bytesTotal > 0 ? std::clamp(static_cast<double>(bytesUsed) / static_cast<double>(bytesTotal), 0.0, 1.0) : 0.0;
   const int pctInt = static_cast<int>(std::lround(pct * 100.0));
   const ColorRole barRole = (pct >= 0.85) ? ColorRole::Danger : ColorRole::Accent;
 
-  auto* bar = new ProgressBar();
-  bar->setBarHeight(Tokens::Space::Sm);
-  bar->setColorRole(barRole);
-  bar->setFraction(pct);
-  box->addChild(bar, 0.0);
-
-  auto* legend = new FlexItem(FlexDirection::Row);
-  legend->setAlign(FlexAlign::Center);
-  legend->setJustify(FlexJustify::Center);
-  legend->setSpacing(Tokens::Space::Md);
-
-  auto* totalLbl = new Label();
-  totalLbl->setText(lerp::files::formatBytes(bytesTotal) + QStringLiteral(" total"));
-  totalLbl->setFontSize(Tokens::Type::Label);
-  totalLbl->setColorRole(ColorRole::TextMuted);
-  legend->addChild(totalLbl, 0.0);
-
-  auto makeDotChip = [](ColorRole dotRole, const QString& text, ColorRole textRole) {
-    auto* chip = new FlexItem(FlexDirection::Row);
-    chip->setAlign(FlexAlign::Center);
-    chip->setSpacing(Tokens::Space::Xs + Tokens::Space::Xxs);
-    auto* dot = new FlexItem(FlexDirection::Row);
-    dot->setFixedWidth(Tokens::Space::Sm);
-    dot->setFixedHeight(Tokens::Space::Sm);
-    dot->setBackground(dotRole, Tokens::Radius::Pill);
-    chip->addChild(dot, 0.0);
-    auto* lbl = new Label();
-    lbl->setText(text);
-    lbl->setFontSize(Tokens::Type::Label);
-    lbl->setColorRole(textRole);
-    chip->addChild(lbl, 0.0);
-    return chip;
+  auto makeDotChip = [](ColorRole dotRole, const QString& text, ColorRole textRole) -> ui::Child {
+    return ui::HStack()
+        .align(FlexAlign::Center)
+        .spacing(T::Space::Xs + T::Space::Xxs)
+        .children(
+            ui::HStack()
+                .fixedSize(T::Space::Sm, T::Space::Sm)
+                .bg(dotRole, T::Radius::Pill),
+            ui::Text(text)
+                .fontSize(T::Type::Label)
+                .color(textRole));
   };
 
-  legend->addChild(makeDotChip(barRole,
-                               QStringLiteral("%1 used (%2%)").arg(lerp::files::formatBytes(bytesUsed)).arg(pctInt),
-                               ColorRole::TextSecondary),
-                   0.0);
-  legend->addChild(makeDotChip(ColorRole::SurfaceHighest,
-                               lerp::files::formatBytes(bytesFree) + QStringLiteral(" free"),
-                               ColorRole::TextMuted),
-                   0.0);
-  box->addChild(legend, 0.0);
-
   const QString gnomeDisks = QStandardPaths::findExecutable(QStringLiteral("gnome-disks"));
-  if (!gnomeDisks.isEmpty()) {
-    auto* disksBtn = new Button();
-    disksBtn->setText(QStringLiteral("Open in Disks"));
-    disksBtn->setIcon(IconId::HardDrive);
-    disksBtn->setIconSize(14.0);
-    disksBtn->setVariant(ButtonVariant::Ghost);
-    disksBtn->setFontSize(Tokens::Type::BodySm);
-    disksBtn->setFontWeight(QFont::DemiBold);
-    disksBtn->setControlHeight(Tokens::ControlSize::RowCompact);
-    disksBtn->setRadius(Tokens::Radius::Md);
-    disksBtn->setOnClick([this, gnomeDisks, cleanBlockDev]() {
-      m_win->hideOverlay();
-      QStringList args;
-      if (cleanBlockDev.startsWith(QLatin1String("/dev/"))) {
-        args << QStringLiteral("--block-device") << cleanBlockDev;
-      }
-      QProcess::startDetached(gnomeDisks, args);
-    });
-    box->addChild(disksBtn, 0.0);
-  }
-
-  return box;
+  return ui::VStack()
+      .bg(ColorRole::Surface, T::Radius::Card)
+      .padding(T::Space::Md, T::Space::Lg)
+      .spacing(T::Space::Sm + T::Space::Xxs)
+      .children(
+          ui::ProgressBar(pct)
+              .barHeight(T::Space::Sm)
+              .color(barRole),
+          ui::HStack()
+              .align(FlexAlign::Center)
+              .justify(FlexJustify::Center)
+              .spacing(T::Space::Md)
+              .children(
+                  ui::Text(lerp::files::formatBytes(bytesTotal) + QStringLiteral(" total"))
+                      .fontSize(T::Type::Label)
+                      .color(ColorRole::TextMuted),
+                  makeDotChip(barRole,
+                              QStringLiteral("%1 used (%2%)").arg(lerp::files::formatBytes(bytesUsed)).arg(pctInt),
+                              ColorRole::TextSecondary),
+                  makeDotChip(ColorRole::SurfaceHighest,
+                              lerp::files::formatBytes(bytesFree) + QStringLiteral(" free"),
+                              ColorRole::TextMuted)),
+          ui::When(!gnomeDisks.isEmpty(), [this, gnomeDisks, cleanBlockDev]() {
+            return ui::Btn(QStringLiteral("Open in Disks"))
+                .icon(IconId::HardDrive)
+                .iconSize(14.0)
+                .variant(ButtonVariant::Ghost)
+                .font(T::Type::BodySm, QFont::DemiBold)
+                .controlHeight(T::ControlSize::RowCompact)
+                .radius(T::Radius::Md)
+                .onClick([this, gnomeDisks, cleanBlockDev]() {
+                  m_win->hideOverlay();
+                  QStringList args;
+                  if (cleanBlockDev.startsWith(QLatin1String("/dev/"))) {
+                    args << QStringLiteral("--block-device") << cleanBlockDev;
+                  }
+                  QProcess::startDetached(gnomeDisks, args);
+                });
+          }));
 }
 
 void FilesApp::showDriveProperties(const DriveInfo& d) {
@@ -257,38 +231,37 @@ void FilesApp::showDriveProperties(const DriveInfo& d) {
   const QImage heroImg = IconThemeCache::instance().iconFor(
       false, {}, heroIconName, QStringLiteral("drive-harddisk"), 128);
 
-  auto* body = new FlexItem(FlexDirection::Column);
-  body->setSpacing(Tokens::Space::Md);
-  body->addChild(makePropsHero(heroImg, IconId::HardDrive, nameQ, subtitle), 0.0);
+  FlexItem* body = ui::VStack()
+      .spacing(T::Space::Md)
+      .children(makePropsHero(heroImg, IconId::HardDrive, nameQ, subtitle));
 
   // 1. Storage Usage Card (or Mount Prompt if unmounted)
   if (d.mounted && bytesTotal > 0) {
     body->addChild(buildStorageUsageCard(bytesTotal, bytesUsed, bytesFree, cleanDev), 0.0);
   } else if (!d.mounted) {
-    auto* unmountedGrp = new PreferencesGroup();
+    PreferencesGroup* unmountedGrp = ui::PreferencesGroup();
     addPropsRow(unmountedGrp, QStringLiteral("Status"), QStringLiteral("This volume is not currently mounted."));
     if (d.canMount) {
       const std::string volId = d.id;
-      auto* mountRow = new ButtonRow();
-      mountRow->setTitle(QStringLiteral("Mount Volume"));
-      mountRow->setStartIcon(IconId::HardDrive);
-      mountRow->setTone(RowTone::Suggested);
-      mountRow->setOnActivated([this, volId, nameQ]() {
-        m_win->hideOverlay();
-        mountAndOpenDrive(volId, nameQ);
-      });
-      unmountedGrp->addRow(mountRow);
+      unmountedGrp->addRow(
+          ui::ButtonRow(QStringLiteral("Mount Volume"))
+              .startIcon(IconId::HardDrive)
+              .tone(RowTone::Suggested)
+              .onActivated([this, volId, nameQ]() {
+                m_win->hideOverlay();
+                mountAndOpenDrive(volId, nameQ);
+              }));
     }
     body->addChild(unmountedGrp, 0.0);
   }
 
   // 2. Location & Device Group
-  auto* locGrp = new PreferencesGroup();
+  PreferencesGroup* locGrp = ui::PreferencesGroup();
   if (d.mounted && !mountQ.isEmpty()) {
     auto* openBtn = makeIconButton(IconId::Folder, [this, mountQ]() {
       m_win->hideOverlay();
       navigateTo(mountQ, true);
-    }, Tokens::ControlSize::Sm, 15.0, ButtonVariant::Ghost);
+    }, T::ControlSize::Sm, 15.0, ButtonVariant::Ghost);
     addPropsRow(locGrp, QStringLiteral("Mounted On"), mountQ, openBtn);
   }
   if (!devNode.isEmpty()) addPropsRow(locGrp, QStringLiteral("Device"), devNode);
@@ -302,7 +275,7 @@ void FilesApp::showDriveProperties(const DriveInfo& d) {
       auto* openParentBtn = makeIconButton(IconId::Folder, [this, parentDir]() {
         m_win->hideOverlay();
         navigateTo(parentDir, true);
-      }, Tokens::ControlSize::Sm, 15.0, ButtonVariant::Ghost);
+      }, T::ControlSize::Sm, 15.0, ButtonVariant::Ghost);
       addPropsRow(locGrp, QStringLiteral("Parent Folder"), parentDir, openParentBtn);
     }
   }
@@ -313,14 +286,14 @@ void FilesApp::showDriveProperties(const DriveInfo& d) {
   if (d.mounted && !mountQ.isEmpty()) {
     const QFileInfo fi(mountQ);
     if (fi.exists()) {
-      auto* timeGrp = new PreferencesGroup();
+      PreferencesGroup* timeGrp = ui::PreferencesGroup();
       addPropsRow(timeGrp, QStringLiteral("Modified"), formatFriendlyDateTime(fi.lastModified()));
       addPropsRow(timeGrp, QStringLiteral("Created"), formatFriendlyDateTime(fi.birthTime()));
       addPropsRow(timeGrp, QStringLiteral("Accessed"), formatFriendlyDateTime(fi.lastRead()));
       if (timeGrp->rowCount() > 0) body->addChild(timeGrp, 0.0);
       else delete timeGrp;
 
-      auto* permGrp = new PreferencesGroup();
+      PreferencesGroup* permGrp = ui::PreferencesGroup();
       const QString accessText = QStringLiteral("%1  ·  %2")
           .arg(formatAccessSummary(fi.permissions(), readOnly), formatPermsRwx(fi.permissions()));
       addPropsRow(permGrp, QStringLiteral("Permissions"), accessText);
@@ -339,15 +312,16 @@ void FilesApp::showDriveProperties(const DriveInfo& d) {
 
 void FilesApp::showMultiProperties(int totalCount, const QString& summary, const QString& location,
                                    const QString& sizeDisplay) {
-  auto* body = new FlexItem(FlexDirection::Column);
-  body->setSpacing(Tokens::Space::Md);
-  body->addChild(makePropsHero({}, IconId::Layers,
-                               QStringLiteral("%1 Items Selected").arg(totalCount), summary),
-                 0.0);
-  auto* infoGrp = new PreferencesGroup();
+  PreferencesGroup* infoGrp = ui::PreferencesGroup();
   addPropsRow(infoGrp, QStringLiteral("Total Size"), sizeDisplay);
   if (!location.isEmpty()) addPropsRow(infoGrp, QStringLiteral("Location"), location);
-  body->addChild(infoGrp, 0.0);
+
+  FlexItem* body = ui::VStack()
+      .spacing(T::Space::Md)
+      .children(
+          makePropsHero({}, IconId::Layers,
+                        QStringLiteral("%1 Items Selected").arg(totalCount), summary),
+          infoGrp);
 
   showBottomSheet(m_win, {
       .title = QStringLiteral("Properties"),
@@ -425,19 +399,19 @@ void FilesApp::showPropertiesForPath(const QString& path, const QString& typeTex
       ? QStringLiteral("%1  ·  %2").arg(typeText, mimeType)
       : typeText;
 
-  auto* body = new FlexItem(FlexDirection::Column);
-  body->setSpacing(Tokens::Space::Md);
-  body->addChild(makePropsHero(heroImg, fi.isDir() ? IconId::Folder : IconId::FileText, title, subtitle), 0.0);
+  FlexItem* body = ui::VStack()
+      .spacing(T::Space::Md)
+      .children(makePropsHero(heroImg, fi.isDir() ? IconId::Folder : IconId::FileText, title, subtitle));
 
   // 1. Details Group
-  auto* infoGrp = new PreferencesGroup();
+  PreferencesGroup* infoGrp = ui::PreferencesGroup();
   if (!sizeDisplay.isEmpty()) addPropsRow(infoGrp, QStringLiteral("Size"), sizeDisplay);
   const QString parentDir = fi.absolutePath();
   if (!parentDir.isEmpty()) {
     auto* openLocBtn = makeIconButton(IconId::Folder, [this, parentDir]() {
       m_win->hideOverlay();
       navigateTo(parentDir, true);
-    }, Tokens::ControlSize::Sm, 15.0, ButtonVariant::Ghost);
+    }, T::ControlSize::Sm, 15.0, ButtonVariant::Ghost);
     addPropsRow(infoGrp, QStringLiteral("Parent Folder"), parentDir, openLocBtn);
   }
   if (fi.isSymLink()) addPropsRow(infoGrp, QStringLiteral("Link Target"), fi.symLinkTarget());
@@ -448,7 +422,7 @@ void FilesApp::showPropertiesForPath(const QString& path, const QString& typeTex
   else delete infoGrp;
 
   // 2. Timestamps Group
-  auto* timeGrp = new PreferencesGroup();
+  PreferencesGroup* timeGrp = ui::PreferencesGroup();
   addPropsRow(timeGrp, QStringLiteral("Modified"), formatFriendlyDateTime(fi.lastModified()));
   addPropsRow(timeGrp, QStringLiteral("Created"), formatFriendlyDateTime(fi.birthTime()));
   addPropsRow(timeGrp, QStringLiteral("Accessed"), formatFriendlyDateTime(fi.lastRead()));
@@ -456,7 +430,7 @@ void FilesApp::showPropertiesForPath(const QString& path, const QString& typeTex
   else delete timeGrp;
 
   // 3. Permissions & Ownership Group
-  auto* permGrp = new PreferencesGroup();
+  PreferencesGroup* permGrp = ui::PreferencesGroup();
   if (!fi.owner().isEmpty() || !fi.group().isEmpty()) {
     addPropsRow(permGrp, QStringLiteral("Owner"), fi.owner() + QLatin1Char(':') + fi.group());
   }
@@ -465,39 +439,38 @@ void FilesApp::showPropertiesForPath(const QString& path, const QString& typeTex
       QStringLiteral("%1  ·  %2").arg(formatAccessSummary(fi.permissions()), formatPermsRwx(fi.permissions())));
 
   if (fi.exists() && fi.isFile() && !fi.isSymLink()) {
-    auto* execRow = new SwitchRow();
-    execRow->setTitle(QStringLiteral("Executable as Program"));
-    execRow->setChecked(fi.isExecutable());
     QPointer<ActionRow> safePermRow(permRow);
-    QPointer<SwitchRow> safeExecRow(execRow);
-    execRow->setOnToggled([this, path, safePermRow, safeExecRow](bool on) {
-      if (!m_engine) return;
-      m_engine->setExecutableBit(path, on, [this, path, on, safePermRow, safeExecRow](bool ok, QString err) {
-        if (ok) {
-          const auto np = QFileInfo(path).permissions();
-          if (safePermRow) {
-            safePermRow->setSubtitle(QStringLiteral("%1  ·  %2").arg(formatAccessSummary(np), formatPermsRwx(np)));
-          }
-          reloadDir();
-        } else {
-          if (safeExecRow) safeExecRow->setChecked(!on);
-          m_win->showToast(err.isEmpty() ? QStringLiteral("Could not change permissions") : err,
-                           ToastTone::Danger, 2800);
-        }
-      });
-    });
+    QPointer<SwitchRow> safeExecRow;
+    SwitchRow* execRow = ui::SwitchRow(QStringLiteral("Executable as Program"))
+        .ref(safeExecRow)
+        .checked(fi.isExecutable())
+        .onToggled([this, path, safePermRow, safeExecRow](bool on) {
+          if (!m_engine) return;
+          m_engine->setExecutableBit(path, on, [this, path, on, safePermRow, safeExecRow](bool ok, QString err) {
+            if (ok) {
+              const auto np = QFileInfo(path).permissions();
+              if (auto* rawPerm = safePermRow.data()) {
+                rawPerm->setSubtitle(QStringLiteral("%1  ·  %2").arg(formatAccessSummary(np), formatPermsRwx(np)));
+              }
+              reloadDir();
+            } else {
+              if (auto* rawExec = safeExecRow.data()) rawExec->setChecked(!on);
+              m_win->showToast(err.isEmpty() ? QStringLiteral("Could not change permissions") : err,
+                               ToastTone::Danger, 2800);
+            }
+          });
+        });
     permGrp->addRow(execRow);
   }
   if (!isRemoteLocation(path) && !isVirtualDir(path)) {
-    auto* aclRow = new ActionRow();
-    aclRow->setTitle(QStringLiteral("Permissions & Access Control Lists"));
-    aclRow->setSubtitle(QStringLiteral("Edit Owner, Group, Others, recursive mode, and POSIX ACLs"));
-    aclRow->setActivatable(true);
-    aclRow->setOnActivated([this, path]() {
-      m_win->hideOverlay();
-      showPermissionsAndAclSheet(m_win, {FileEngine::makeNativeEntry(path)}, [this]() { reloadDir(); });
-    });
-    permGrp->addRow(aclRow);
+    permGrp->addRow(
+        ui::Row(QStringLiteral("Permissions & Access Control Lists"))
+            .subtitle(QStringLiteral("Edit Owner, Group, Others, recursive mode, and POSIX ACLs"))
+            .activatable(true)
+            .onActivated([this, path]() {
+              m_win->hideOverlay();
+              showPermissionsAndAclSheet(m_win, {FileEngine::makeNativeEntry(path)}, [this]() { reloadDir(); });
+            }));
   }
   body->addChild(permGrp, 0.0);
 
@@ -533,13 +506,11 @@ void FilesApp::showEngineConflictDialog(
   auto applyAllState = std::make_shared<bool>(false);
   QQuickItem* extra = nullptr;
   if (conflict.canApplyToAll) {
-    auto* cb = new CheckBox();
-    cb->setText(conflict.scopeLabel.empty()
-                    ? QStringLiteral("Apply this action to all remaining conflicts")
-                    : QStringLiteral("Apply to all conflicts in %1").arg(QString::fromStdString(conflict.scopeLabel)));
-    cb->setChecked(false);
-    cb->setOnToggled([applyAllState](bool on) { *applyAllState = on; });
-    extra = cb;
+    extra = ui::Check(conflict.scopeLabel.empty()
+                          ? QStringLiteral("Apply this action to all remaining conflicts")
+                          : QStringLiteral("Apply to all conflicts in %1").arg(QString::fromStdString(conflict.scopeLabel)))
+        .checked(false)
+        .onToggled([applyAllState](bool on) { *applyAllState = on; });
   }
 
   AlertDialogSpec spec;
@@ -648,87 +619,82 @@ void FilesApp::showMountPromptDialog(const MountPromptView& prompt,
     return;
   }
 
-  auto* body = new FlexItem(FlexDirection::Column);
-  body->setSpacing(Tokens::Space::Md);
-
-  auto* msgLbl = new Label();
-  msgLbl->setText(prompt.message.isEmpty() ? QStringLiteral("Enter credentials to connect.") : prompt.message);
-  msgLbl->setFontSize(Tokens::Type::BodySm);
-  msgLbl->setColorRole(ColorRole::TextSecondary);
-  msgLbl->setWrap(true);
-  body->addChild(msgLbl, 0.0);
-
-  auto* form = new FormLayout();
-  form->setLabelWidth(88.0);
   TextField* userField = nullptr;
   TextField* domainField = nullptr;
   TextField* passField = nullptr;
 
+  FormLayout* form = ui::FormLayout().labelWidth(88.0);
   if (prompt.needUsername) {
-    userField = new TextField();
-    userField->setText(prompt.user);
-    userField->setPlaceholder(QStringLiteral("Username"));
-    userField->setControlHeight(Tokens::ControlSize::Md);
-    form->addRow(QStringLiteral("Username"), userField, 1.0);
+    form->addRow(
+        QStringLiteral("Username"),
+        ui::Input(QStringLiteral("Username"))
+            .ref(userField)
+            .text(prompt.user)
+            .controlHeight(T::ControlSize::Md),
+        1.0);
   }
   if (prompt.needDomain) {
-    domainField = new TextField();
-    domainField->setText(prompt.domain);
-    domainField->setPlaceholder(QStringLiteral("Workgroup / Domain"));
-    domainField->setControlHeight(Tokens::ControlSize::Md);
-    form->addRow(QStringLiteral("Domain"), domainField, 1.0);
+    form->addRow(
+        QStringLiteral("Domain"),
+        ui::Input(QStringLiteral("Workgroup / Domain"))
+            .ref(domainField)
+            .text(prompt.domain)
+            .controlHeight(T::ControlSize::Md),
+        1.0);
   }
   if (prompt.needPassword) {
-    passField = new TextField();
-    passField->setPlaceholder(QStringLiteral("Password"));
-    passField->setControlHeight(Tokens::ControlSize::Md);
-    form->addRow(QStringLiteral("Password"), passField, 1.0);
+    form->addRow(
+        QStringLiteral("Password"),
+        ui::Input(QStringLiteral("Password"))
+            .ref(passField)
+            .controlHeight(T::ControlSize::Md),
+        1.0);
   }
-  body->addChild(form, 0.0);
 
-  auto* btnRow = new FlexItem(FlexDirection::Row);
-  btnRow->setSpacing(Tokens::Space::Sm);
-  btnRow->setJustify(FlexJustify::End);
-  if (prompt.allowAnonymous) {
-    auto* anonBtn = new Button();
-    anonBtn->setText(QStringLiteral("Connect Anonymously"));
-    anonBtn->setVariant(ButtonVariant::Subtle);
-    anonBtn->setControlHeight(Tokens::ControlSize::Md);
-    anonBtn->setRadius(Tokens::Radius::Md);
-    anonBtn->setOnClick([this, finish]() {
-      m_win->hideOverlay();
-      MountAnswerInput ans;
-      ans.anonymous = true;
-      finish(std::move(ans));
-    });
-    btnRow->addChild(anonBtn, 0.0);
-  }
-  auto* cancelBtn = new Button();
-  cancelBtn->setText(QStringLiteral("Cancel"));
-  cancelBtn->setVariant(ButtonVariant::Ghost);
-  cancelBtn->setControlHeight(Tokens::ControlSize::Md);
-  cancelBtn->setRadius(Tokens::Radius::Md);
-  cancelBtn->setOnClick([this, finish]() {
-    m_win->hideOverlay();
-    finish(std::nullopt);
-  });
-  btnRow->addChild(cancelBtn, 0.0);
-
-  auto* okBtn = new Button();
-  okBtn->setText(QStringLiteral("Connect"));
-  okBtn->setVariant(ButtonVariant::Primary);
-  okBtn->setControlHeight(Tokens::ControlSize::Md);
-  okBtn->setRadius(Tokens::Radius::Md);
-  okBtn->setOnClick([this, finish, userField, domainField, passField]() {
-    MountAnswerInput ans;
-    if (userField) ans.user = userField->text();
-    if (domainField) ans.domain = domainField->text();
-    if (passField) ans.password = passField->text();
-    m_win->hideOverlay();
-    finish(std::move(ans));
-  });
-  btnRow->addChild(okBtn, 0.0);
-  body->addChild(btnRow, 0.0);
+  FlexItem* body = ui::VStack()
+      .spacing(T::Space::Md)
+      .children(
+          ui::Text(prompt.message.isEmpty() ? QStringLiteral("Enter credentials to connect.") : prompt.message)
+              .fontSize(T::Type::BodySm)
+              .color(ColorRole::TextSecondary)
+              .wrap(true),
+          form,
+          ui::HStack()
+              .spacing(T::Space::Sm)
+              .justify(FlexJustify::End)
+              .children(
+                  ui::When(prompt.allowAnonymous, [this, finish]() {
+                    return ui::Btn(QStringLiteral("Connect Anonymously"))
+                        .variant(ButtonVariant::Subtle)
+                        .controlHeight(T::ControlSize::Md)
+                        .radius(T::Radius::Md)
+                        .onClick([this, finish]() {
+                          m_win->hideOverlay();
+                          MountAnswerInput ans;
+                          ans.anonymous = true;
+                          finish(std::move(ans));
+                        });
+                  }),
+                  ui::Btn(QStringLiteral("Cancel"))
+                      .variant(ButtonVariant::Ghost)
+                      .controlHeight(T::ControlSize::Md)
+                      .radius(T::Radius::Md)
+                      .onClick([this, finish]() {
+                        m_win->hideOverlay();
+                        finish(std::nullopt);
+                      }),
+                  ui::Btn(QStringLiteral("Connect"))
+                      .variant(ButtonVariant::Primary)
+                      .controlHeight(T::ControlSize::Md)
+                      .radius(T::Radius::Md)
+                      .onClick([this, finish, userField, domainField, passField]() {
+                        MountAnswerInput ans;
+                        if (userField) ans.user = userField->text();
+                        if (domainField) ans.domain = domainField->text();
+                        if (passField) ans.password = passField->text();
+                        m_win->hideOverlay();
+                        finish(std::move(ans));
+                      })));
 
   showBottomSheet(m_win, {
       .title = QStringLiteral("Authentication Required"),
@@ -761,138 +727,125 @@ void FilesApp::promptConnectToServer() {
 
 void FilesApp::openOperationsSheet() {
   if (!m_engine) return;
-  auto* body = new FlexItem(FlexDirection::Column);
-  body->setSpacing(Tokens::Space::Md);
+  QPointer<FlexItem> safeList;
+  QPointer<Label> safeCount;
+  QPointer<Button> safeClear;
 
-  auto* headerRow = new FlexItem(FlexDirection::Row);
-  headerRow->setAlign(FlexAlign::Center);
-  headerRow->setSpacing(Tokens::Space::Sm);
-  auto* countLbl = new Label();
-  countLbl->setFontSize(Tokens::Type::BodySm);
-  countLbl->setColorRole(ColorRole::TextMuted);
-  headerRow->addChild(countLbl, 1.0);
-  auto* clearBtn = new Button();
-  clearBtn->setText(QStringLiteral("Clear Finished"));
-  clearBtn->setVariant(ButtonVariant::Ghost);
-  clearBtn->setControlHeight(Tokens::ControlSize::Sm);
-  clearBtn->setRadius(Tokens::Radius::Md);
-  clearBtn->setOnClick([this]() {
-    if (m_engine) m_engine->clearFinishedJobs();
-  });
-  headerRow->addChild(clearBtn, 0.0);
-  body->addChild(headerRow, 0.0);
-
-  auto* scroll = new ScrollView();
-  scroll->setImplicitHeight(340.0);
-  scroll->setHeight(340.0);
-  auto* listBox = new FlexItem(FlexDirection::Column);
-  listBox->setSpacing(Tokens::Space::Sm);
-  scroll->content()->addChild(listBox, 0.0);
-  body->addChild(scroll, 1.0);
-
-  QPointer<FlexItem> safeList(listBox);
-  QPointer<Label> safeCount(countLbl);
-  QPointer<Button> safeClear(clearBtn);
+  FlexItem* body = ui::VStack()
+      .spacing(T::Space::Md)
+      .children(
+          ui::HStack()
+              .align(FlexAlign::Center)
+              .spacing(T::Space::Sm)
+              .children(
+                  ui::Text()
+                      .ref(safeCount)
+                      .fontSize(T::Type::BodySm)
+                      .color(ColorRole::TextMuted)
+                      .grow(1.0),
+                  ui::Btn(QStringLiteral("Clear Finished"))
+                      .ref(safeClear)
+                      .variant(ButtonVariant::Ghost)
+                      .controlHeight(T::ControlSize::Sm)
+                      .radius(T::Radius::Md)
+                      .onClick([this]() {
+                        if (m_engine) m_engine->clearFinishedJobs();
+                      })),
+          ui::Scroll()
+              .height(340.0)
+              .grow(1.0)
+              .children(
+                  ui::VStack()
+                      .ref(safeList)
+                      .spacing(T::Space::Sm)));
 
   auto rebuild = [this, safeList, safeCount, safeClear]() {
-    if (!safeList || !m_engine) return;
-    safeList->clearChildren();
+    auto* rawList = safeList.data();
+    if (!rawList || !m_engine) return;
+    rawList->clearChildren();
     const auto jobs = m_engine->jobActivities();
     const int activeN = m_engine->activeJobCount();
-    if (safeCount) {
-      safeCount->setText(jobs.empty()
-                             ? QStringLiteral("No recent file operations")
-                             : (activeN > 0 ? QStringLiteral("%1 active · %2 total").arg(activeN).arg(jobs.size())
-                                            : QStringLiteral("%1 completed operation(s)").arg(jobs.size())));
+    if (auto* rawCount = safeCount.data()) {
+      rawCount->setText(jobs.empty()
+                            ? QStringLiteral("No recent file operations")
+                            : (activeN > 0 ? QStringLiteral("%1 active · %2 total").arg(activeN).arg(jobs.size())
+                                           : QStringLiteral("%1 completed operation(s)").arg(jobs.size())));
     }
-    if (safeClear) safeClear->setEnabled(static_cast<int>(jobs.size()) > activeN);
+    if (auto* rawClear = safeClear.data()) {
+      rawClear->setEnabled(static_cast<int>(jobs.size()) > activeN);
+    }
 
     if (jobs.empty()) {
-      auto* empty = makeEmptyState({
+      rawList->addChild(makeEmptyState({
           .icon = IconId::CircleCheck,
           .title = QStringLiteral("All Caught Up"),
           .subtitle = QStringLiteral("File copies, moves, extractions, and deletions appear here."),
           .ctaLabel = {},
           .onCta = {},
-      });
-      safeList->addChild(empty, 0.0);
+      }), 0.0);
     } else {
       for (const auto& j : jobs) {
-        auto* card = new FlexItem(FlexDirection::Column);
-        card->setBackground(ColorRole::Surface, Tokens::Radius::Card);
-        card->setPadding(Tokens::Space::Sm + Tokens::Space::Xxs, Tokens::Space::Md);
-        card->setSpacing(Tokens::Space::Xs);
-
-        auto* top = new FlexItem(FlexDirection::Row);
-        top->setAlign(FlexAlign::Center);
-        top->setSpacing(Tokens::Space::Sm);
-        auto* titleLbl = new Label();
-        titleLbl->setText(j.title);
-        titleLbl->setFontSize(Tokens::Type::BodySm);
-        titleLbl->setFontWeight(QFont::DemiBold);
-        titleLbl->setColorRole(j.failed ? ColorRole::Danger : ColorRole::Text);
-        titleLbl->setElide(TextElide::Right);
-        top->addChild(titleLbl, 1.0);
-
-        if (j.active && j.pausable) {
-          auto* pBtn = makeIconButton(j.paused ? IconId::Play : IconId::Pause,
-                                      [this, id = j.id]() { if (m_engine) m_engine->togglePauseJob(id); },
-                                      Tokens::ControlSize::Xs, 12.0, ButtonVariant::Ghost);
-          top->addChild(pBtn, 0.0);
-        }
-        if (j.active && j.cancellable) {
-          auto* cBtn = makeIconButton(IconId::X,
-                                      [this, id = j.id]() { if (m_engine) m_engine->cancelJob(id); },
-                                      Tokens::ControlSize::Xs, 12.0, ButtonVariant::Ghost);
-          top->addChild(cBtn, 0.0);
-        }
-        if (!j.active && j.retryable) {
-          auto* rBtn = new Button();
-          rBtn->setText(QStringLiteral("Retry Failed"));
-          rBtn->setVariant(ButtonVariant::Subtle);
-          rBtn->setControlHeight(Tokens::ControlSize::Xs);
-          rBtn->setRadius(Tokens::Radius::Md);
-          rBtn->setOnClick([this, id = j.id]() { if (m_engine) m_engine->retryFailedJob(id); });
-          top->addChild(rBtn, 0.0);
-        }
-        if (!j.report.isEmpty()) {
-          auto* repBtn = new Button();
-          repBtn->setText(QStringLiteral("Report"));
-          repBtn->setVariant(ButtonVariant::Ghost);
-          repBtn->setControlHeight(Tokens::ControlSize::Xs);
-          repBtn->setRadius(Tokens::Radius::Md);
-          repBtn->setOnClick([this, title = j.title, report = j.report]() {
-            AlertDialogSpec as;
-            as.icon = IconId::Info;
-            as.heading = title;
-            as.body = report;
-            as.width = 480.0;
-            as.responses = {{QStringLiteral("close"), QStringLiteral("Close"), RowTone::Suggested, true}};
-            showAlertDialog(m_win, as);
-          });
-          top->addChild(repBtn, 0.0);
-        }
-        card->addChild(top, 0.0);
-
-        if (!j.detail.isEmpty()) {
-          auto* detLbl = new Label();
-          detLbl->setText(j.detail);
-          detLbl->setFontSize(Tokens::Type::Caption);
-          detLbl->setColorRole(j.failed ? ColorRole::Danger : ColorRole::TextMuted);
-          detLbl->setElide(TextElide::Right);
-          card->addChild(detLbl, 0.0);
-        }
-        if (j.active) {
-          auto* pb = new ProgressBar();
-          pb->setBarHeight(Tokens::Space::Xs);
-          pb->setColorRole(ColorRole::Accent);
-          pb->setFraction(std::clamp(j.fraction, 0.05, 1.0));
-          card->addChild(pb, 0.0);
-        }
-        safeList->addChild(card, 0.0);
+        FlexItem* card = ui::VStack()
+            .bg(ColorRole::Surface, T::Radius::Card)
+            .padding(T::Space::Sm + T::Space::Xxs, T::Space::Md)
+            .spacing(T::Space::Xs)
+            .children(
+                ui::HStack()
+                    .align(FlexAlign::Center)
+                    .spacing(T::Space::Sm)
+                    .children(
+                        ui::Text(j.title)
+                            .font(T::Type::BodySm, QFont::DemiBold)
+                            .color(j.failed ? ColorRole::Danger : ColorRole::Text)
+                            .elide(TextElide::Right)
+                            .grow(1.0),
+                        ui::When(j.active && j.pausable, [this, &j]() {
+                          return makeIconButton(j.paused ? IconId::Play : IconId::Pause,
+                                                [this, id = j.id]() { if (m_engine) m_engine->togglePauseJob(id); },
+                                                T::ControlSize::Xs, 12.0, ButtonVariant::Ghost);
+                        }),
+                        ui::When(j.active && j.cancellable, [this, &j]() {
+                          return makeIconButton(IconId::X,
+                                                [this, id = j.id]() { if (m_engine) m_engine->cancelJob(id); },
+                                                T::ControlSize::Xs, 12.0, ButtonVariant::Ghost);
+                        }),
+                        ui::When(!j.active && j.retryable, [this, &j]() {
+                          return ui::Btn(QStringLiteral("Retry Failed"))
+                              .variant(ButtonVariant::Subtle)
+                              .controlHeight(T::ControlSize::Xs)
+                              .radius(T::Radius::Md)
+                              .onClick([this, id = j.id]() { if (m_engine) m_engine->retryFailedJob(id); });
+                        }),
+                        ui::When(!j.report.isEmpty(), [this, &j]() {
+                          return ui::Btn(QStringLiteral("Report"))
+                              .variant(ButtonVariant::Ghost)
+                              .controlHeight(T::ControlSize::Xs)
+                              .radius(T::Radius::Md)
+                              .onClick([this, title = j.title, report = j.report]() {
+                                AlertDialogSpec as;
+                                as.icon = IconId::Info;
+                                as.heading = title;
+                                as.body = report;
+                                as.width = 480.0;
+                                as.responses = {{QStringLiteral("close"), QStringLiteral("Close"), RowTone::Suggested, true}};
+                                showAlertDialog(m_win, as);
+                              });
+                        })),
+                ui::When(!j.detail.isEmpty(), [&j]() {
+                  return ui::Text(j.detail)
+                      .fontSize(T::Type::Caption)
+                      .color(j.failed ? ColorRole::Danger : ColorRole::TextMuted)
+                      .elide(TextElide::Right);
+                }),
+                ui::When(j.active, [&j]() {
+                  return ui::ProgressBar(std::clamp(j.fraction, 0.05, 1.0))
+                      .barHeight(T::Space::Xs)
+                      .color(ColorRole::Accent);
+                }));
+        rawList->addChild(card, 0.0);
       }
     }
-    safeList->relayout(true);
+    rawList->relayout(true);
     m_win->relayoutIfDirty(false);
   };
 
@@ -999,28 +952,13 @@ void FilesApp::promptCompressSelected() {
 
 void FilesApp::showAllAppsChooser(const std::vector<std::string>& stdPaths, const std::string& mime) {
   const auto allApps = lerp::files::gio::listAllInstalledApps();
-  auto* body = new FlexItem(FlexDirection::Column);
-  body->setSpacing(Tokens::Space::Sm);
-
-  auto* filterField = new SearchField();
-  filterField->setPlaceholder(QStringLiteral("Search installed applications…"));
-  body->addChild(filterField, 0.0);
-
+  SearchField* filterField = nullptr;
   auto setAsDefault = std::make_shared<bool>(false);
-  if (!mime.empty()) {
-    auto* defGrp = new PreferencesGroup();
-    auto* defRow = new CheckRow();
-    defRow->setTitle(QStringLiteral("Always use for this file type"));
-    defRow->setChecked(false);
-    defRow->setOnToggled([setAsDefault](bool on) { *setAsDefault = on; });
-    defGrp->addRow(defRow);
-    body->addChild(defGrp, 0.0);
-  }
 
   auto filteredApps = std::make_shared<std::vector<lerp::files::gio::AppChoice>>(allApps);
   auto* list = new VirtualList();
-  list->setRowHeight(Tokens::ControlSize::RowCompact);
-  list->setSpacing(Tokens::Space::Xxs);
+  list->setRowHeight(T::ControlSize::RowCompact);
+  list->setSpacing(T::Space::Xxs);
   list->setImplicitHeight(280.0);
   list->setHeight(280.0);
 
@@ -1056,33 +994,48 @@ void FilesApp::showAllAppsChooser(const std::vector<std::string>& stdPaths, cons
     auto r = std::make_unique<AppRow>();
     r->apps = filteredApps;
     r->onPick = onPick;
-    r->root = new FlexItem(FlexDirection::Row, parent);
-    r->root->setPadding(Tokens::Space::None, Tokens::Space::Sm + Tokens::Space::Xxs);
-    r->root->setAlign(FlexAlign::Center);
-    r->root->setRadius(Tokens::Radius::Md);
-    r->root->setHoverRole(ColorRole::Surface);
-    r->lbl = new Label();
-    r->lbl->setFontSize(Tokens::Type::BodySm);
-    r->lbl->setColorRole(ColorRole::Text);
-    r->lbl->setElide(TextElide::Right);
-    r->root->addChild(r->lbl, 1.0);
     AppRow* raw = r.get();
-    r->root->setOnClick([raw]() { if (raw->boundIndex >= 0) raw->onPick(raw->boundIndex); });
+    ui::HStack(parent)
+        .ref(r->root)
+        .padding(T::Space::None, T::Space::Sm + T::Space::Xxs)
+        .align(FlexAlign::Center)
+        .radius(T::Radius::Md)
+        .hover(ColorRole::Surface)
+        .onClick([raw]() { if (raw->boundIndex >= 0) raw->onPick(raw->boundIndex); })
+        .children(
+            ui::Text()
+                .ref(r->lbl)
+                .fontSize(T::Type::BodySm)
+                .color(ColorRole::Text)
+                .elide(TextElide::Right)
+                .grow(1.0));
     return r;
   });
   list->setCount(static_cast<int>(filteredApps->size()));
-  body->addChild(list, 0.0);
 
-  filterField->setOnTextChanged([allApps, filteredApps, list](const QString& q) {
-    const QString trimmed = q.trimmed();
-    filteredApps->clear();
-    for (const auto& a : allApps) {
-      if (trimmed.isEmpty() || QString::fromStdString(a.name).contains(trimmed, Qt::CaseInsensitive)) {
-        filteredApps->push_back(a);
-      }
-    }
-    list->setCount(static_cast<int>(filteredApps->size()));
-  });
+  FlexItem* body = ui::VStack()
+      .spacing(T::Space::Sm)
+      .children(
+          ui::SearchField(QStringLiteral("Search installed applications…"))
+              .ref(filterField)
+              .onTextChanged([allApps, filteredApps, list](const QString& q) {
+                const QString trimmed = q.trimmed();
+                filteredApps->clear();
+                for (const auto& a : allApps) {
+                  if (trimmed.isEmpty() || QString::fromStdString(a.name).contains(trimmed, Qt::CaseInsensitive)) {
+                    filteredApps->push_back(a);
+                  }
+                }
+                list->setCount(static_cast<int>(filteredApps->size()));
+              }),
+          ui::When(!mime.empty(), [setAsDefault]() {
+            return ui::PreferencesGroup()
+                .rows(
+                    ui::CheckRow(QStringLiteral("Always use for this file type"))
+                        .checked(false)
+                        .onToggled([setAsDefault](bool on) { *setAsDefault = on; }));
+          }),
+          list);
 
   showBottomSheet(m_win, {
       .title = QStringLiteral("Open With Application"),
@@ -1091,7 +1044,7 @@ void FilesApp::showAllAppsChooser(const std::vector<std::string>& stdPaths, cons
       .maxHeight = 460.0,
       .onDismiss = {},
   });
-  filterField->focusInput();
+  if (filterField) filterField->focusInput();
 }
 
 void FilesApp::promptNewDocument() {
@@ -1142,57 +1095,57 @@ void FilesApp::promptBatchRename(const std::vector<QString>& paths) {
   auto svc = std::make_shared<luciole::BatchRenameService>();
   auto modeState = std::make_shared<luciole::BatchRenameMode>(luciole::BatchRenameMode::Replace);
 
-  auto* body = new FlexItem(FlexDirection::Column);
-  body->setSpacing(Tokens::Space::Md);
+  ToggleGroup* modeRow = nullptr;
+  TextField* findField = nullptr;
+  TextField* repField = nullptr;
+  Label* prevLbl = nullptr;
+  Button* cancelBtn = nullptr;
+  Button* applyBtn = nullptr;
 
-  auto* modeRow = new ToggleGroup();
-  modeRow->setOptions({
-      {QStringLiteral("replace"), QStringLiteral("Replace"), IconId::None},
-      {QStringLiteral("numbering"), QStringLiteral("Numbering"), IconId::None},
-      {QStringLiteral("regex"), QStringLiteral("Regex"), IconId::None},
-  });
-  modeRow->setSelectedIndex(0, true);
-  body->addChild(modeRow, 0.0);
-
-  auto* form = new FormLayout();
-  form->setLabelWidth(88.0);
-  auto* findField = new TextField();
-  findField->setPlaceholder(QStringLiteral("Text or regex to match…"));
-  findField->setControlHeight(Tokens::ControlSize::Md);
-  form->addRow(QStringLiteral("Find / Pattern"), findField, 1.0);
-
-  auto* repField = new TextField();
-  repField->setPlaceholder(QStringLiteral("Replacement text…"));
-  repField->setControlHeight(Tokens::ControlSize::Md);
-  form->addRow(QStringLiteral("Replace"), repField, 1.0);
-  body->addChild(form, 0.0);
-
-  auto* prevLbl = new Label();
-  prevLbl->setFontSize(Tokens::Type::Caption);
-  prevLbl->setColorRole(ColorRole::TextMuted);
-  prevLbl->setWrap(true);
-  prevLbl->setMaxLines(5);
-  prevLbl->setText(QStringLiteral("Preparing preview…"));
-  body->addChild(prevLbl, 0.0);
-
-  auto* btnRow = new FlexItem(FlexDirection::Row);
-  btnRow->setSpacing(Tokens::Space::Sm);
-  btnRow->setJustify(FlexJustify::End);
-  auto* cancelBtn = new Button();
-  cancelBtn->setText(QStringLiteral("Cancel"));
-  cancelBtn->setVariant(ButtonVariant::Ghost);
-  cancelBtn->setControlHeight(Tokens::ControlSize::Md);
-  cancelBtn->setRadius(Tokens::Radius::Md);
-  btnRow->addChild(cancelBtn, 0.0);
-
-  auto* applyBtn = new Button();
-  applyBtn->setText(QStringLiteral("Rename All"));
-  applyBtn->setVariant(ButtonVariant::Primary);
-  applyBtn->setControlHeight(Tokens::ControlSize::Md);
-  applyBtn->setRadius(Tokens::Radius::Md);
-  applyBtn->setEnabled(false);
-  btnRow->addChild(applyBtn, 0.0);
-  body->addChild(btnRow, 0.0);
+  FlexItem* body = ui::VStack()
+      .spacing(T::Space::Md)
+      .children(
+          ui::ToggleGroup()
+              .ref(modeRow)
+              .options({
+                  {QStringLiteral("replace"), QStringLiteral("Replace"), IconId::None},
+                  {QStringLiteral("numbering"), QStringLiteral("Numbering"), IconId::None},
+                  {QStringLiteral("regex"), QStringLiteral("Regex"), IconId::None},
+              })
+              .selectedIndex(0, true),
+          ui::FormLayout()
+              .labelWidth(88.0)
+              .row(QStringLiteral("Find / Pattern"),
+                   ui::Input(QStringLiteral("Text or regex to match…"))
+                       .ref(findField)
+                       .controlHeight(T::ControlSize::Md),
+                   1.0)
+              .row(QStringLiteral("Replace"),
+                   ui::Input(QStringLiteral("Replacement text…"))
+                       .ref(repField)
+                       .controlHeight(T::ControlSize::Md),
+                   1.0),
+          ui::Text(QStringLiteral("Preparing preview…"))
+              .ref(prevLbl)
+              .fontSize(T::Type::Caption)
+              .color(ColorRole::TextMuted)
+              .wrap(true)
+              .maxLines(5),
+          ui::HStack()
+              .spacing(T::Space::Sm)
+              .justify(FlexJustify::End)
+              .children(
+                  ui::Btn(QStringLiteral("Cancel"))
+                      .ref(cancelBtn)
+                      .variant(ButtonVariant::Ghost)
+                      .controlHeight(T::ControlSize::Md)
+                      .radius(T::Radius::Md),
+                  ui::Btn(QStringLiteral("Rename All"))
+                      .ref(applyBtn)
+                      .variant(ButtonVariant::Primary)
+                      .controlHeight(T::ControlSize::Md)
+                      .radius(T::Radius::Md)
+                      .enabled(false)));
 
   QPointer<Label> safePrev(prevLbl);
   QPointer<Button> safeApply(applyBtn);
@@ -1201,18 +1154,20 @@ void FilesApp::promptBatchRename(const std::vector<QString>& paths) {
   auto applying = std::make_shared<bool>(false);
 
   auto requestPreview = [svc, modeState, safeFind, safeRep]() {
-    if (!safeFind || !safeRep) return;
+    auto* rawFind = safeFind.data();
+    auto* rawRep = safeRep.data();
+    if (!rawFind || !rawRep) return;
     luciole::BatchRenameOptions opts;
     opts.mode = *modeState;
     opts.keepExtensions = true;
     if (*modeState == luciole::BatchRenameMode::Numbering) {
-      const QString pat = safeFind->text().trimmed();
+      const QString pat = rawFind->text().trimmed();
       opts.pattern = pat.isEmpty() ? std::string("{name}_{number}") : pat.toStdString();
       opts.start = 1;
       opts.digits = 2;
     } else {
-      opts.find = safeFind->text().toStdString();
-      opts.replacement = safeRep->text().toStdString();
+      opts.find = rawFind->text().toStdString();
+      opts.replacement = rawRep->text().toStdString();
     }
     svc->preview(std::move(opts));
   };
@@ -1234,11 +1189,11 @@ void FilesApp::promptBatchRename(const std::vector<QString>& paths) {
           lines.append(line);
         }
         if (snap.rows->size() > 4) lines.append(QStringLiteral("… +%1 more").arg(snap.rows->size() - 4));
-        if (safePrev) safePrev->setText(lines.join(QLatin1Char('\n')));
+        if (auto* rawPrev = safePrev.data()) rawPrev->setText(lines.join(QLatin1Char('\n')));
       } else {
         requestPreview();
       }
-      if (safeApply) safeApply->setEnabled(snap.canApply);
+      if (auto* rawApply = safeApply.data()) rawApply->setEnabled(snap.canApply);
       return;
     }
 
@@ -1276,21 +1231,23 @@ void FilesApp::promptBatchRename(const std::vector<QString>& paths) {
 
   modeRow->setOnChanged([modeState, safeFind, safeRep, requestPreview](const std::vector<int>& idxs) {
     const int idx = idxs.empty() ? 0 : idxs.front();
+    auto* rawFind = safeFind.data();
+    auto* rawRep = safeRep.data();
     if (idx == 1) {
       *modeState = luciole::BatchRenameMode::Numbering;
-      if (safeFind) {
-        safeFind->setPlaceholder(QStringLiteral("{name}_{number}"));
-        if (safeFind->text().isEmpty()) safeFind->setText(QStringLiteral("{name}_{number}"));
+      if (rawFind) {
+        rawFind->setPlaceholder(QStringLiteral("{name}_{number}"));
+        if (rawFind->text().isEmpty()) rawFind->setText(QStringLiteral("{name}_{number}"));
       }
-      if (safeRep) safeRep->setEnabled(false);
+      if (rawRep) rawRep->setEnabled(false);
     } else if (idx == 2) {
       *modeState = luciole::BatchRenameMode::Regex;
-      if (safeFind) safeFind->setPlaceholder(QStringLiteral("Regular expression…"));
-      if (safeRep) safeRep->setEnabled(true);
+      if (rawFind) rawFind->setPlaceholder(QStringLiteral("Regular expression…"));
+      if (rawRep) rawRep->setEnabled(true);
     } else {
       *modeState = luciole::BatchRenameMode::Replace;
-      if (safeFind) safeFind->setPlaceholder(QStringLiteral("Text to find…"));
-      if (safeRep) safeRep->setEnabled(true);
+      if (rawFind) rawFind->setPlaceholder(QStringLiteral("Text to find…"));
+      if (rawRep) rawRep->setEnabled(true);
     }
     requestPreview();
   });
