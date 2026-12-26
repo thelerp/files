@@ -1,5 +1,6 @@
 #include "FilesPermissionsSheet.hpp"
 
+#include "lerp/kit/UI.hpp"
 #include "operations/permission_accounts.h"
 #include "operations/permission_service.h"
 #include "operations/posix_acl.h"
@@ -17,6 +18,7 @@
 #include <vector>
 
 using namespace lerp::kit;
+namespace T = lerp::kit::Tokens;
 
 namespace lerp::files {
 
@@ -455,175 +457,154 @@ struct PermissionsSheetSession : std::enable_shared_from_this<PermissionsSheetSe
 
     // Target summary notice if editing is restricted or partial
     if (!info.reason.empty()) {
-      auto* note = new InlineMessage();
-      note->setTone(MessageTone::Warning);
-      note->setTitle(QStringLiteral("Limited Editing"));
-      note->setText(QString::fromStdString(info.reason));
-      formStack->addChild(note, 0.0);
+      formStack->addChild(
+          ui::InlineMessage(QString::fromStdString(info.reason))
+              .tone(MessageTone::Warning)
+              .title(QStringLiteral("Limited Editing")),
+          0.0);
     }
 
     // 1. Basic Permissions PreferencesGroup
-    auto* permGrp = new PreferencesGroup();
-    permGrp->setTitle(QStringLiteral("Basic Permissions"));
-    basicGroup = permGrp;
-    syncBasicGroupDescription();
-
-    auto* ownerRow = new ComboRow();
-    ownerRow->setTitle(QStringLiteral("Owner"));
-    ownerRow->setSubtitle(snap.mixedOwner
+    const bool showDirLabel = (anyDirectory || info.directory);
+    PreferencesGroup* permGrp = ui::PreferencesGroup(QStringLiteral("Basic Permissions"))
+        .ref(basicGroup)
+        .rows(
+            ui::ComboRow(QStringLiteral("Owner"))
+                .subtitle(snap.mixedOwner
                               ? QStringLiteral("Multiple owners")
                               : (info.ownerName.empty() ? QString::number(info.owner)
-                                                        : QString::fromStdString(info.ownerName)));
-    ownerRow->setIcon(IconId::User);
-    ownerRow->setOptions(rwOptions(ownerMixed));
-    ownerRow->setSelectedIndex(ownerComboIdx);
-    ownerRow->setComboWidth(148.0);
-    ownerRow->setEnabled(info.canMode);
-    ownerRow->setOnChanged([weakSelf](int idx) {
-      if (auto s = weakSelf.lock(); s && *s->alive) {
-        s->ownerComboIdx = idx;
-        s->ownerDirty = !s->ownerMixed || idx > 0;
-        s->syncBasicGroupDescription();
-      }
-    });
-    permGrp->addRow(ownerRow);
-
-    auto* groupRow = new ComboRow();
-    groupRow->setTitle(QStringLiteral("Group"));
-    groupRow->setSubtitle(snap.mixedGroup
+                                                        : QString::fromStdString(info.ownerName)))
+                .icon(IconId::User)
+                .options(rwOptions(ownerMixed))
+                .selectedIndex(ownerComboIdx)
+                .comboWidth(148.0)
+                .enabled(info.canMode)
+                .onChanged([weakSelf](int idx) {
+                  if (auto s = weakSelf.lock(); s && *s->alive) {
+                    s->ownerComboIdx = idx;
+                    s->ownerDirty = !s->ownerMixed || idx > 0;
+                    s->syncBasicGroupDescription();
+                  }
+                }),
+            ui::ComboRow(QStringLiteral("Group"))
+                .subtitle(snap.mixedGroup
                               ? QStringLiteral("Multiple groups")
                               : (info.groupName.empty() ? QString::number(info.group)
-                                                        : QString::fromStdString(info.groupName)));
-    groupRow->setIcon(IconId::Users);
-    groupRow->setOptions(rwOptions(groupMixed));
-    groupRow->setSelectedIndex(groupComboIdx);
-    groupRow->setComboWidth(148.0);
-    groupRow->setEnabled(info.canMode);
-    groupRow->setOnChanged([weakSelf](int idx) {
-      if (auto s = weakSelf.lock(); s && *s->alive) {
-        s->groupComboIdx = idx;
-        s->groupDirty = !s->groupMixed || idx > 0;
-        s->syncBasicGroupDescription();
-      }
-    });
-    permGrp->addRow(groupRow);
-
-    auto* otherRow = new ComboRow();
-    otherRow->setTitle(QStringLiteral("Others"));
-    otherRow->setSubtitle(QStringLiteral("All other users on this system"));
-    otherRow->setIcon(IconId::Globe);
-    otherRow->setOptions(rwOptions(otherMixed));
-    otherRow->setSelectedIndex(otherComboIdx);
-    otherRow->setComboWidth(148.0);
-    otherRow->setEnabled(info.canMode);
-    otherRow->setOnChanged([weakSelf](int idx) {
-      if (auto s = weakSelf.lock(); s && *s->alive) {
-        s->otherComboIdx = idx;
-        s->otherDirty = !s->otherMixed || idx > 0;
-        s->syncBasicGroupDescription();
-      }
-    });
-    permGrp->addRow(otherRow);
-
-    auto* execRow = new SwitchRow();
-    const bool showDirLabel = (anyDirectory || info.directory);
-    execRow->setTitle(showDirLabel ? QStringLiteral("Enter folder") : QStringLiteral("Execute"));
-    execRow->setSubtitle(execMixed && !execDirty
-                             ? QStringLiteral("Mixed across selected items")
-                             : (showDirLabel ? QStringLiteral("Allow traversing into this folder")
-                                             : QStringLiteral("Allow executing file as a program")));
-    execRow->setIcon(showDirLabel ? IconId::Folder : IconId::Terminal);
-    execRow->setChecked(execChecked);
-    execRow->setEnabled(info.canMode);
-    execRow->setOnToggled([weakSelf](bool checked) {
-      if (auto s = weakSelf.lock(); s && *s->alive) {
-        s->execChecked = checked;
-        s->execDirty = true;
-        s->syncBasicGroupDescription();
-      }
-    });
-    permGrp->addRow(execRow);
-
+                                                        : QString::fromStdString(info.groupName)))
+                .icon(IconId::Users)
+                .options(rwOptions(groupMixed))
+                .selectedIndex(groupComboIdx)
+                .comboWidth(148.0)
+                .enabled(info.canMode)
+                .onChanged([weakSelf](int idx) {
+                  if (auto s = weakSelf.lock(); s && *s->alive) {
+                    s->groupComboIdx = idx;
+                    s->groupDirty = !s->groupMixed || idx > 0;
+                    s->syncBasicGroupDescription();
+                  }
+                }),
+            ui::ComboRow(QStringLiteral("Others"))
+                .subtitle(QStringLiteral("All other users on this system"))
+                .icon(IconId::Globe)
+                .options(rwOptions(otherMixed))
+                .selectedIndex(otherComboIdx)
+                .comboWidth(148.0)
+                .enabled(info.canMode)
+                .onChanged([weakSelf](int idx) {
+                  if (auto s = weakSelf.lock(); s && *s->alive) {
+                    s->otherComboIdx = idx;
+                    s->otherDirty = !s->otherMixed || idx > 0;
+                    s->syncBasicGroupDescription();
+                  }
+                }),
+            ui::SwitchRow(showDirLabel ? QStringLiteral("Enter folder") : QStringLiteral("Execute"))
+                .subtitle(execMixed && !execDirty
+                              ? QStringLiteral("Mixed across selected items")
+                              : (showDirLabel ? QStringLiteral("Allow traversing into this folder")
+                                              : QStringLiteral("Allow executing file as a program")))
+                .icon(showDirLabel ? IconId::Folder : IconId::Terminal)
+                .checked(execChecked)
+                .enabled(info.canMode)
+                .onToggled([weakSelf](bool checked) {
+                  if (auto s = weakSelf.lock(); s && *s->alive) {
+                    s->execChecked = checked;
+                    s->execDirty = true;
+                    s->syncBasicGroupDescription();
+                  }
+                }));
+    syncBasicGroupDescription();
     formStack->addChild(permGrp, 0.0);
 
     // 2. Ownership PreferencesGroup
-    auto* ownGrp = new PreferencesGroup();
-    ownGrp->setTitle(QStringLiteral("Ownership"));
+    PreferencesGroup* ownGrp = ui::PreferencesGroup(QStringLiteral("Ownership"));
 
     if (info.canOwner) {
-      auto* ownEntry = new EntryRow();
-      ownEntry->setTitle(QStringLiteral("Owner"));
-      ownEntry->setPlaceholder(snap.mixedOwner ? QStringLiteral("Mixed — leave blank to keep")
-                                               : QStringLiteral("Username or UID"));
-      ownEntry->setText(editedOwnerText);
-      ownEntry->setOnTextChanged([weakSelf](const QString& text) {
-        if (auto s = weakSelf.lock(); s && *s->alive) s->editedOwnerText = text;
-      });
-      ownGrp->addRow(ownEntry);
+      ownGrp->addRow(
+          ui::EntryRow(QStringLiteral("Owner"))
+              .placeholder(snap.mixedOwner ? QStringLiteral("Mixed — leave blank to keep")
+                                           : QStringLiteral("Username or UID"))
+              .text(editedOwnerText)
+              .onTextChanged([weakSelf](const QString& text) {
+                if (auto s = weakSelf.lock(); s && *s->alive) s->editedOwnerText = text;
+              }));
     } else {
-      auto* ownRead = new ActionRow();
-      ownRead->setTitle(QStringLiteral("Owner"));
-      ownRead->setIcon(IconId::User);
-      ownRead->setSubtitle(snap.mixedOwner
-                               ? QStringLiteral("Mixed")
-                               : (info.ownerName.empty()
-                                      ? QString::number(info.owner)
-                                      : QStringLiteral("%1 (%2)").arg(QString::fromStdString(info.ownerName))
-                                            .arg(info.owner)));
-      ownGrp->addRow(ownRead);
+      ownGrp->addRow(
+          ui::Row(QStringLiteral("Owner"))
+              .icon(IconId::User)
+              .subtitle(snap.mixedOwner
+                            ? QStringLiteral("Mixed")
+                            : (info.ownerName.empty()
+                                   ? QString::number(info.owner)
+                                   : QStringLiteral("%1 (%2)").arg(QString::fromStdString(info.ownerName))
+                                         .arg(info.owner))));
     }
 
     if (info.canGroup) {
-      auto* grpEntry = new EntryRow();
-      grpEntry->setTitle(QStringLiteral("Group"));
-      grpEntry->setPlaceholder(snap.mixedGroup ? QStringLiteral("Mixed — leave blank to keep")
-                                               : QStringLiteral("Group name or GID"));
-      grpEntry->setText(editedGroupText);
-      grpEntry->setOnTextChanged([weakSelf](const QString& text) {
-        if (auto s = weakSelf.lock(); s && *s->alive) s->editedGroupText = text;
-      });
-      ownGrp->addRow(grpEntry);
+      ownGrp->addRow(
+          ui::EntryRow(QStringLiteral("Group"))
+              .placeholder(snap.mixedGroup ? QStringLiteral("Mixed — leave blank to keep")
+                                           : QStringLiteral("Group name or GID"))
+              .text(editedGroupText)
+              .onTextChanged([weakSelf](const QString& text) {
+                if (auto s = weakSelf.lock(); s && *s->alive) s->editedGroupText = text;
+              }));
     } else {
-      auto* grpRead = new ActionRow();
-      grpRead->setTitle(QStringLiteral("Group"));
-      grpRead->setIcon(IconId::Users);
-      grpRead->setSubtitle(snap.mixedGroup
-                               ? QStringLiteral("Mixed")
-                               : (info.groupName.empty()
-                                      ? QString::number(info.group)
-                                      : QStringLiteral("%1 (%2)").arg(QString::fromStdString(info.groupName))
-                                            .arg(info.group)));
-      ownGrp->addRow(grpRead);
+      ownGrp->addRow(
+          ui::Row(QStringLiteral("Group"))
+              .icon(IconId::Users)
+              .subtitle(snap.mixedGroup
+                            ? QStringLiteral("Mixed")
+                            : (info.groupName.empty()
+                                   ? QString::number(info.group)
+                                   : QStringLiteral("%1 (%2)").arg(QString::fromStdString(info.groupName))
+                                         .arg(info.group))));
     }
 
     formStack->addChild(ownGrp, 0.0);
 
     // 3. Recursive Toggle (when any target is a directory)
     if (anyDirectory || info.directory) {
-      auto* recGrp = new PreferencesGroup();
-      auto* recRow = new SwitchRow();
-      recRow->setTitle(QStringLiteral("Apply to enclosed files & folders"));
-      recRow->setSubtitle(QStringLiteral("Recursively update permissions and ownership inside subfolders"));
-      recRow->setIcon(IconId::Layers);
-      recRow->setChecked(recursiveChecked);
-      recRow->setEnabled(info.canMode || info.canOwner || info.canGroup);
-      recRow->setOnToggled([weakSelf](bool checked) {
-        if (auto s = weakSelf.lock(); s && *s->alive) s->recursiveChecked = checked;
-      });
-      recGrp->addRow(recRow);
-      formStack->addChild(recGrp, 0.0);
+      formStack->addChild(
+          ui::PreferencesGroup()
+              .rows(
+                  ui::SwitchRow(QStringLiteral("Apply to enclosed files & folders"))
+                      .subtitle(QStringLiteral("Recursively update permissions and ownership inside subfolders"))
+                      .icon(IconId::Layers)
+                      .checked(recursiveChecked)
+                      .enabled(info.canMode || info.canOwner || info.canGroup)
+                      .onToggled([weakSelf](bool checked) {
+                        if (auto s = weakSelf.lock(); s && *s->alive) s->recursiveChecked = checked;
+                      })),
+          0.0);
     }
 
     // 4. POSIX Access Control Lists (when supported)
     if (info.acl && info.acl->supported) {
       const auto& acl = *info.acl;
-      auto* aclGrp = new PreferencesGroup();
-      aclGrp->setTitle(QStringLiteral("POSIX Access Control Lists"));
-      if (!acl.editable && !acl.message.empty()) {
-        aclGrp->setDescription(QString::fromStdString(acl.message));
-      } else {
-        aclGrp->setDescription(QStringLiteral("Per-user and per-group rules beyond standard owner/group/others"));
-      }
+      PreferencesGroup* aclGrp = ui::PreferencesGroup(QStringLiteral("POSIX Access Control Lists"))
+          .description((!acl.editable && !acl.message.empty())
+                           ? QString::fromStdString(acl.message)
+                           : QStringLiteral("Per-user and per-group rules beyond standard owner/group/others"));
 
       std::optional<std::uint32_t> maskBits;
       for (const auto& entry : acl.access) {
@@ -645,132 +626,115 @@ struct PermissionsSheetSession : std::enable_shared_from_this<PermissionsSheetSe
           sub += QStringLiteral("  ·  Effective: %1").arg(formatRwxTriplet(entry.permissions & *maskBits));
         }
 
-        auto* row = new ActionRow();
-        row->setIcon(isUser ? IconId::User : IconId::Users);
-        row->setTitle(QStringLiteral("%1: %2").arg(isUser ? QStringLiteral("User") : QStringLiteral("Group"), who));
-        row->setSubtitle(sub);
+        ActionRow* row = ui::Row(QStringLiteral("%1: %2").arg(isUser ? QStringLiteral("User") : QStringLiteral("Group"), who))
+            .icon(isUser ? IconId::User : IconId::Users)
+            .subtitle(sub);
 
         if (acl.editable) {
           const auto tagCopy = entry.tag;
           const std::string qualCopy = entry.qualifier;
-          auto* rmBtn = makeIconButton(
+          row->addSuffix(makeIconButton(
               IconId::Trash,
               [weakSelf, tagCopy, qualCopy]() {
                 if (auto s = weakSelf.lock(); s && *s->alive) {
                   s->applyAclRemoval(tagCopy, qualCopy);
                 }
               },
-              Tokens::ControlSize::Sm, 14.0, ButtonVariant::Ghost);
-          row->addSuffix(rmBtn);
+              T::ControlSize::Sm, 14.0, ButtonVariant::Ghost));
         }
         aclGrp->addRow(row);
       }
 
       if (namedCount == 0) {
-        auto* emptyAcl = new ActionRow();
-        emptyAcl->setIcon(IconId::Shield);
-        emptyAcl->setTitle(QStringLiteral("No Named ACL Rules"));
-        emptyAcl->setSubtitle(QStringLiteral("Only base owner, group, and others entries are active."));
-        aclGrp->addRow(emptyAcl);
+        aclGrp->addRow(
+            ui::Row(QStringLiteral("No Named ACL Rules"))
+                .icon(IconId::Shield)
+                .subtitle(QStringLiteral("Only base owner, group, and others entries are active.")));
       }
 
       // Add ACL Entry row (when editable)
       if (acl.editable) {
-        auto* addWrap = new FlexItem(FlexDirection::Column);
-        addWrap->setPadding(Tokens::Space::Md, Tokens::Space::Md);
-        addWrap->setSpacing(Tokens::Space::Sm);
-
-        auto* addTitle = new Label();
-        addTitle->setText(QStringLiteral("Add ACL Entry"));
-        addTitle->setFontSize(Tokens::Type::BodySm);
-        addTitle->setFontWeight(QFont::DemiBold);
-        addTitle->setColorRole(ColorRole::Text);
-        addWrap->addChild(addTitle, 0.0);
-
-        auto* controlsRow = new FlexItem(FlexDirection::Row);
-        controlsRow->setAlign(FlexAlign::Center);
-        controlsRow->setSpacing(Tokens::Space::Sm);
-
         auto selectedTag = std::make_shared<luciole::AclTag>(luciole::AclTag::User);
-        auto* kindToggle = new ToggleGroup();
-        kindToggle->setOptions({
-            {QStringLiteral("user"), QStringLiteral("User"), IconId::User},
-            {QStringLiteral("group"), QStringLiteral("Group"), IconId::Users},
-        });
-        kindToggle->setSelectedIndex(0, true);
-        kindToggle->setOnChanged([selectedTag](const std::vector<int>& idxs) {
-          if (!idxs.empty()) {
-            *selectedTag = (idxs.front() == 0) ? luciole::AclTag::User : luciole::AclTag::Group;
-          }
-        });
-        controlsRow->addChild(kindToggle, 0.0);
 
-        auto* accountField = new TextField();
-        accountField->setPlaceholder(QStringLiteral("Username or group…"));
-        accountField->setControlHeight(Tokens::ControlSize::Md);
-        controlsRow->addChild(accountField, 1.0);
+        TextField* accountField = ui::Input(QStringLiteral("Username or group…"))
+            .controlHeight(T::ControlSize::Md);
+        ComboBox* permCombo = ui::Combo({
+                QStringLiteral("Read (r--)"),
+                QStringLiteral("Read & Execute (r-x)"),
+                QStringLiteral("Read & Write (rw-)"),
+                QStringLiteral("Full Access (rwx)"),
+                QStringLiteral("No Access (---)"),
+            })
+            .selectedIndex(2) // rw- default
+            .controlHeight(T::ControlSize::Md);
 
-        addWrap->addChild(controlsRow, 0.0);
-
-        auto* permActionRow = new FlexItem(FlexDirection::Row);
-        permActionRow->setAlign(FlexAlign::Center);
-        permActionRow->setSpacing(Tokens::Space::Sm);
-
-        auto* permCombo = new ComboBox();
-        permCombo->setOptions({
-            QStringLiteral("Read (r--)"),
-            QStringLiteral("Read & Execute (r-x)"),
-            QStringLiteral("Read & Write (rw-)"),
-            QStringLiteral("Full Access (rwx)"),
-            QStringLiteral("No Access (---)"),
-        });
-        permCombo->setSelectedIndex(2); // rw- default
-        permCombo->setControlHeight(Tokens::ControlSize::Md);
-        permActionRow->addChild(permCombo, 1.0);
-
-        QPointer<TextField> safeAccount(accountField);
-        QPointer<ComboBox> safePerm(permCombo);
-        auto submitAcl = [weakSelf, selectedTag, safeAccount, safePerm]() {
+        auto submitBound = [weakSelf, selectedTag,
+                            accPtr = QPointer<TextField>(accountField),
+                            permPtr = QPointer<ComboBox>(permCombo)]() {
           auto s = weakSelf.lock();
-          if (!s || !*s->alive || !safeAccount || !safePerm) return;
+          auto* rawAccount = accPtr.data();
+          auto* rawPerm = permPtr.data();
+          if (!s || !*s->alive || !rawAccount || !rawPerm) return;
           static constexpr std::uint32_t kPermMap[5] = {4U, 5U, 6U, 7U, 0U};
-          const int idx = std::clamp(safePerm->selectedIndex(), 0, 4);
-          s->applyAclAddition(*selectedTag, safeAccount->text(), kPermMap[idx]);
+          const int idx = std::clamp(rawPerm->selectedIndex(), 0, 4);
+          s->applyAclAddition(*selectedTag, rawAccount->text(), kPermMap[idx]);
         };
-        accountField->setOnAccepted(submitAcl);
+        accountField->setOnAccepted(submitBound);
 
-        auto* addBtn = new Button();
-        addBtn->setText(QStringLiteral("Add Rule"));
-        addBtn->setIcon(IconId::Plus);
-        addBtn->setIconSize(14.0);
-        addBtn->setVariant(ButtonVariant::Secondary);
-        addBtn->setFontSize(Tokens::Type::BodySm);
-        addBtn->setControlHeight(Tokens::ControlSize::Md);
-        addBtn->setRadius(Tokens::Radius::Md);
-        addBtn->setOnClick(submitAcl);
-        permActionRow->addChild(addBtn, 0.0);
-
-        addWrap->addChild(permActionRow, 0.0);
-        aclGrp->addRow(addWrap);
+        aclGrp->addRow(
+            ui::VStack()
+                .padding(T::Space::Md, T::Space::Md)
+                .spacing(T::Space::Sm)
+                .children(
+                    ui::Text(QStringLiteral("Add ACL Entry"))
+                        .font(T::Type::BodySm, QFont::DemiBold)
+                        .color(ColorRole::Text),
+                    ui::HStack()
+                        .align(FlexAlign::Center)
+                        .spacing(T::Space::Sm)
+                        .children(
+                            ui::ToggleGroup()
+                                .options({
+                                    {QStringLiteral("user"), QStringLiteral("User"), IconId::User},
+                                    {QStringLiteral("group"), QStringLiteral("Group"), IconId::Users},
+                                })
+                                .selectedIndex(0, true)
+                                .onChanged([selectedTag](const std::vector<int>& idxs) {
+                                  if (!idxs.empty()) {
+                                    *selectedTag = (idxs.front() == 0) ? luciole::AclTag::User : luciole::AclTag::Group;
+                                  }
+                                }),
+                            ui::Child(accountField, 1.0)),
+                    ui::HStack()
+                        .align(FlexAlign::Center)
+                        .spacing(T::Space::Sm)
+                        .children(
+                            ui::Child(permCombo, 1.0),
+                            ui::Btn(QStringLiteral("Add Rule"))
+                                .icon(IconId::Plus)
+                                .iconSize(14.0)
+                                .variant(ButtonVariant::Secondary)
+                                .font(T::Type::BodySm, QFont::Normal)
+                                .controlHeight(T::ControlSize::Md)
+                                .radius(T::Radius::Md)
+                                .onClick(submitBound))));
       }
 
       // Raw summary expander using luciole::describeAcl for power-user inspection
       const QString aclSummaryText = QString::fromStdString(luciole::describeAcl(acl)).trimmed();
       if (!aclSummaryText.isEmpty()) {
-        auto* rawExp = new ExpanderRow();
-        rawExp->setTitle(QStringLiteral("ACL Details"));
-        rawExp->setSubtitle(QStringLiteral("View effective access and default tables"));
-        rawExp->setIcon(IconId::Info);
-        auto* detailWrap = new FlexItem(FlexDirection::Column);
-        detailWrap->setPadding(Tokens::Space::Sm, Tokens::Space::Md);
-        auto* detailLbl = new Label();
-        detailLbl->setText(aclSummaryText);
-        detailLbl->setFontSize(Tokens::Type::Caption);
-        detailLbl->setColorRole(ColorRole::TextMuted);
-        detailLbl->setWrap(true);
-        detailWrap->addChild(detailLbl, 0.0);
-        rawExp->addRow(detailWrap);
-        aclGrp->addRow(rawExp);
+        aclGrp->addRow(
+            ui::ExpanderRow(QStringLiteral("ACL Details"))
+                .subtitle(QStringLiteral("View effective access and default tables"))
+                .icon(IconId::Info)
+                .rows(
+                    ui::VStack()
+                        .padding(T::Space::Sm, T::Space::Md)
+                        .children(
+                            ui::Text(aclSummaryText)
+                                .fontSize(T::Type::Caption)
+                                .color(ColorRole::TextMuted)
+                                .wrap(true))));
       }
 
       formStack->addChild(aclGrp, 0.0);
@@ -906,113 +870,88 @@ void showPermissionsAndAclSheet(Window* win,
   }
 
   const qreal bodyH = std::min<qreal>(520.0, std::max<qreal>(340.0, win->height() - 150.0));
-  auto* body = new FlexItem(FlexDirection::Column);
-  body->setFixedHeight(bodyH);
-  body->setSpacing(Tokens::Space::Md);
-  session->root = body;
-
-  // Scrollable content region (so footer stays pinned at the bottom)
-  auto* scroll = new ScrollView();
-  scroll->setContentPadding(Tokens::Space::None, Tokens::Space::Xs);
-  scroll->setContentSpacing(Tokens::Space::Md);
-  session->scrollView = scroll;
-
-  auto* banner = new InlineMessage();
-  banner->setTone(MessageTone::Danger);
-  banner->setVisibleInLayout(false);
-  session->bannerMsg = banner;
-  scroll->content()->addChild(banner, 0.0);
-
-  auto* loadCol = new FlexItem(FlexDirection::Column);
-  loadCol->setAlign(FlexAlign::Center);
-  loadCol->setJustify(FlexJustify::Center);
-  loadCol->setSpacing(Tokens::Space::Md);
-  loadCol->setPadding(Tokens::Space::Xxl, Tokens::Space::Xl);
-
-  auto* sp = new Spinner();
-  sp->setSize(24.0);
-  sp->setColorRole(ColorRole::TextMuted);
-  session->spinner = sp;
-  loadCol->addChild(sp, 0.0);
-
-  auto* lLbl = new Label();
-  lLbl->setText(QStringLiteral("Inspecting permissions…"));
-  lLbl->setFontSize(Tokens::Type::BodySm);
-  lLbl->setColorRole(ColorRole::TextSecondary);
-  session->loadingLbl = lLbl;
-  loadCol->addChild(lLbl, 0.0);
-
-  auto* pBar = new ProgressBar();
-  pBar->setBarHeight(Tokens::Space::Xs + Tokens::Space::Xxs);
-  pBar->setIndeterminate(true);
-  pBar->setImplicitWidth(240.0);
-  session->progressBar = pBar;
-  loadCol->addChild(pBar, 0.0);
-
-  session->loadingWrap = loadCol;
-  scroll->content()->addChild(loadCol, 0.0);
-
-  auto* stack = new FlexItem(FlexDirection::Column);
-  stack->setSpacing(Tokens::Space::Md);
-  stack->setVisibleInLayout(false);
-  session->formStack = stack;
-  scroll->content()->addChild(stack, 0.0);
-
-  body->addChild(scroll, 1.0);
-
-  // Fixed Footer Row
-  auto* footer = new FlexItem(FlexDirection::Row);
-  footer->setAlign(FlexAlign::Center);
-  footer->setSpacing(Tokens::Space::Sm);
-
-  auto* fLbl = new Label();
-  fLbl->setText(session->targetHeading);
-  fLbl->setFontSize(Tokens::Type::Caption);
-  fLbl->setColorRole(ColorRole::TextMuted);
-  fLbl->setElide(TextElide::Middle);
-  session->footerStatusLbl = fLbl;
-  footer->addChild(fLbl, 1.0);
-
   std::weak_ptr<PermissionsSheetSession> weakSession = session;
 
-  auto* cancelBtn = new Button();
-  cancelBtn->setText(QStringLiteral("Cancel"));
-  cancelBtn->setVariant(ButtonVariant::Subtle);
-  cancelBtn->setFontSize(Tokens::Type::BodySm);
-  cancelBtn->setControlHeight(Tokens::ControlSize::Md);
-  cancelBtn->setRadius(Tokens::Radius::Md);
-  cancelBtn->setOnClick([weakSession]() {
-    auto s = weakSession.lock();
-    if (!s || !*s->alive) return;
-    if (s->service && s->service->busy() &&
-        s->service->snapshot().phase == luciole::PermissionPhase::Saving) {
-      s->service->cancel();
-      return;
-    }
-    if (s->win) s->win->hideOverlay();
-  });
-  session->cancelBtn = cancelBtn;
-  footer->addChild(cancelBtn, 0.0);
-
-  auto* applyBtn = new Button();
-  applyBtn->setText(QStringLiteral("Apply Changes"));
-  applyBtn->setIcon(IconId::ShieldLock);
-  applyBtn->setIconSize(14.0);
-  applyBtn->setVariant(ButtonVariant::Primary);
-  applyBtn->setFontSize(Tokens::Type::BodySm);
-  applyBtn->setFontWeight(QFont::DemiBold);
-  applyBtn->setControlHeight(Tokens::ControlSize::Md);
-  applyBtn->setRadius(Tokens::Radius::Md);
-  applyBtn->setEnabled(false);
-  applyBtn->setOnClick([weakSession]() {
-    if (auto s = weakSession.lock(); s && *s->alive) {
-      s->triggerApplyBasic();
-    }
-  });
-  session->applyBtn = applyBtn;
-  footer->addChild(applyBtn, 0.0);
-
-  body->addChild(footer, 0.0);
+  FlexItem* body = ui::VStack()
+      .ref(session->root)
+      .fixedHeight(bodyH)
+      .spacing(T::Space::Md)
+      .children(
+          // Scrollable content region (so footer stays pinned at the bottom)
+          ui::Scroll()
+              .ref(session->scrollView)
+              .contentPadding(T::Space::None, T::Space::Xs)
+              .contentSpacing(T::Space::Md)
+              .grow(1.0)
+              .children(
+                  ui::InlineMessage()
+                      .ref(session->bannerMsg)
+                      .tone(MessageTone::Danger)
+                      .visible(false),
+                  ui::VStack()
+                      .ref(session->loadingWrap)
+                      .align(FlexAlign::Center)
+                      .justify(FlexJustify::Center)
+                      .spacing(T::Space::Md)
+                      .padding(T::Space::Xxl, T::Space::Xl)
+                      .children(
+                          ui::Spinner(24.0)
+                              .ref(session->spinner)
+                              .color(ColorRole::TextMuted),
+                          ui::Text(QStringLiteral("Inspecting permissions…"))
+                              .ref(session->loadingLbl)
+                              .fontSize(T::Type::BodySm)
+                              .color(ColorRole::TextSecondary),
+                          ui::ProgressBar()
+                              .ref(session->progressBar)
+                              .barHeight(T::Space::Xs + T::Space::Xxs)
+                              .indeterminate(true)
+                              .width(240.0)),
+                  ui::VStack()
+                      .ref(session->formStack)
+                      .spacing(T::Space::Md)
+                      .visible(false)),
+          // Fixed Footer Row
+          ui::HStack()
+              .align(FlexAlign::Center)
+              .spacing(T::Space::Sm)
+              .children(
+                  ui::Text(session->targetHeading)
+                      .ref(session->footerStatusLbl)
+                      .fontSize(T::Type::Caption)
+                      .color(ColorRole::TextMuted)
+                      .elide(TextElide::Middle)
+                      .grow(1.0),
+                  ui::Btn(QStringLiteral("Cancel"))
+                      .ref(session->cancelBtn)
+                      .variant(ButtonVariant::Subtle)
+                      .font(T::Type::BodySm, QFont::Normal)
+                      .controlHeight(T::ControlSize::Md)
+                      .radius(T::Radius::Md)
+                      .onClick([weakSession]() {
+                        auto s = weakSession.lock();
+                        if (!s || !*s->alive) return;
+                        if (s->service && s->service->busy() &&
+                            s->service->snapshot().phase == luciole::PermissionPhase::Saving) {
+                          s->service->cancel();
+                          return;
+                        }
+                        if (s->win) s->win->hideOverlay();
+                      }),
+                  ui::Btn(QStringLiteral("Apply Changes"))
+                      .ref(session->applyBtn)
+                      .icon(IconId::ShieldLock)
+                      .iconSize(14.0)
+                      .variant(ButtonVariant::Primary)
+                      .font(T::Type::BodySm, QFont::DemiBold)
+                      .controlHeight(T::ControlSize::Md)
+                      .radius(T::Radius::Md)
+                      .enabled(false)
+                      .onClick([weakSession]() {
+                        if (auto s = weakSession.lock(); s && *s->alive) {
+                          s->triggerApplyBasic();
+                        }
+                      })));
 
   auto alive = session->alive;
   session->service->setChangedCallback([weakSession, alive]() {
