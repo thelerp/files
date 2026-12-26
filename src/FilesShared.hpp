@@ -387,11 +387,16 @@ template <typename Owner, typename GetWindow>
   VolumeOpCallbacks cbs;
   cbs.askPassword = [disp, getWindow](const std::string& message,
                                       std::function<void(bool, const std::string&)> reply) {
-    if (!disp || !disp->alive.load(std::memory_order_acquire) || !disp->owner) {
+    if (!disp || !disp->alive.load(std::memory_order_acquire)) {
       reply(false, {});
       return;
     }
-    lerp::kit::Window* win = getWindow(disp->owner.data());
+    Owner* owner = disp->owner.data();
+    if (!owner) {
+      reply(false, {});
+      return;
+    }
+    lerp::kit::Window* win = getWindow(owner);
     if (!win) {
       reply(false, {});
       return;
@@ -418,14 +423,18 @@ template <typename Owner, typename GetWindow>
     lerp::kit::showInputDialog(win, spec);
   };
   cbs.onUnmountProgress = [disp, getWindow](const std::string& msg) {
-    if (!disp || !disp->alive.load(std::memory_order_acquire) || !disp->owner) return;
-    if (lerp::kit::Window* win = getWindow(disp->owner.data())) {
+    if (!disp || !disp->alive.load(std::memory_order_acquire)) return;
+    Owner* owner = disp->owner.data();
+    if (!owner) return;
+    if (lerp::kit::Window* win = getWindow(owner)) {
       win->showToast(QString::fromStdString(msg), lerp::kit::ToastTone::Warning, 6000);
     }
   };
   cbs.onBusyProcesses = [disp, getWindow](const std::string& summary, const std::vector<std::string>&) {
-    if (!disp || !disp->alive.load(std::memory_order_acquire) || !disp->owner) return;
-    if (lerp::kit::Window* win = getWindow(disp->owner.data())) {
+    if (!disp || !disp->alive.load(std::memory_order_acquire)) return;
+    Owner* owner = disp->owner.data();
+    if (!owner) return;
+    if (lerp::kit::Window* win = getWindow(owner)) {
       win->showToast(QString::fromStdString(summary), lerp::kit::ToastTone::Danger, 4800);
     }
   };
