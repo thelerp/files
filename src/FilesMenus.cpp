@@ -1,6 +1,7 @@
 // Context menus, Open With menu, View Options popover, Overflow menu,
 // New Document templates, and terminal launch helpers.
 #include "FilesApp.hpp"
+#include "lerp/kit/UI.hpp"
 
 #include <QClipboard>
 #include <QDir>
@@ -14,6 +15,7 @@
 #include <utility>
 
 using namespace lerp::kit;
+namespace T = lerp::kit::Tokens;
 
 namespace lerp::files {
 
@@ -394,25 +396,9 @@ void FilesApp::openWithMenu() {
 
 void FilesApp::openViewOptionsPopover() {
   constexpr qreal kPopW = 264.0;
-  auto* pop = new FlexItem(FlexDirection::Column);
-  pop->setBackground(ColorRole::PopoverBg, Tokens::Radius::Card);
-  pop->setPadding(Tokens::Space::Sm, Tokens::Space::Sm);
-  pop->setSpacing(Tokens::Space::Xs);
-  pop->setFixedWidth(kPopW);
 
-  // Row 1: Icon Size (-) / (+) (stays open so you can step smoothly)
-  auto* zoomRow = new FlexItem(FlexDirection::Row);
-  zoomRow->setPadding(Tokens::Space::Xs, Tokens::Space::Sm + Tokens::Space::Xxs);
-  zoomRow->setSpacing(Tokens::Space::Sm);
-  zoomRow->setAlign(FlexAlign::Center);
-  auto* zoomLbl = new Label();
-  zoomLbl->setText(QStringLiteral("Icon Size"));
-  zoomLbl->setFontSize(Tokens::Type::BodySm);
-  zoomLbl->setColorRole(ColorRole::Text);
-  zoomRow->addChild(zoomLbl, 1.0);
-
-  auto* zoomOutBtn = makeIconButton(IconId::Minus, nullptr, Tokens::ControlSize::Xs, 13.0, ButtonVariant::Subtle, true);
-  auto* zoomInBtn = makeIconButton(IconId::Plus, nullptr, Tokens::ControlSize::Xs, 13.0, ButtonVariant::Subtle, true);
+  Button* zoomOutBtn = makeIconButton(IconId::Minus, nullptr, T::ControlSize::Xs, 13.0, ButtonVariant::Subtle, true);
+  Button* zoomInBtn = makeIconButton(IconId::Plus, nullptr, T::ControlSize::Xs, 13.0, ButtonVariant::Subtle, true);
   auto syncZoomBtns = [this, zoomOutBtn, zoomInBtn]() {
     zoomOutBtn->setEnabled(m_zoom > 0.68);
     zoomInBtn->setEnabled(m_zoom < 1.78);
@@ -426,69 +412,39 @@ void FilesApp::openViewOptionsPopover() {
     syncZoomBtns();
   });
   syncZoomBtns();
-  zoomRow->addChild(zoomOutBtn, 0.0);
-  zoomRow->addChild(zoomInBtn, 0.0);
-  pop->addChild(zoomRow, 0.0);
 
-  pop->addChild(new Divider(false), 0.0);
-
-  // Section: Sort
-  auto* sortHdr = new FlexItem(FlexDirection::Row);
-  sortHdr->setPadding(Tokens::Space::Xs, Tokens::Space::Sm + Tokens::Space::Xxs);
-  auto* sortHdrLbl = new Label();
-  sortHdrLbl->setText(QStringLiteral("Sort"));
-  sortHdrLbl->setFontSize(Tokens::Type::Caption);
-  sortHdrLbl->setFontWeight(QFont::DemiBold);
-  sortHdrLbl->setColorRole(ColorRole::TextMuted);
-  sortHdr->addChild(sortHdrLbl, 1.0);
-  pop->addChild(sortHdr, 0.0);
-
-  auto addCheckItem = [this, pop](const QString& label, const QString& shortcut, bool active, std::function<void()> onClick) {
-    auto* row = new FlexItem(FlexDirection::Row);
-    row->setPadding(Tokens::Space::Xs + Tokens::Space::Xxs, Tokens::Space::Sm + Tokens::Space::Xxs);
-    row->setSpacing(Tokens::Space::Sm + Tokens::Space::Xxs);
-    row->setAlign(FlexAlign::Center);
-    row->setRadius(Tokens::Radius::Md);
-    row->setHoverRole(ColorRole::Surface);
-
-    auto* icSlot = new FlexItem(FlexDirection::Row);
-    icSlot->setFixedWidth(Tokens::Space::Lg);
-    icSlot->setFixedHeight(Tokens::Space::Lg);
-    icSlot->setAlign(FlexAlign::Center);
-    icSlot->setJustify(FlexJustify::Center);
-    if (active) {
-      auto* ck = new Icon();
-      ck->setIcon(IconId::Check);
-      ck->setSize(14.0);
-      ck->setColorRole(ColorRole::Text);
-      icSlot->addChild(ck, 0.0);
-    }
-    row->addChild(icSlot, 0.0);
-
-    auto* lbl = new Label();
-    lbl->setText(label);
-    lbl->setFontSize(Tokens::Type::BodySm);
-    lbl->setFontWeight(active ? QFont::Medium : QFont::Normal);
-    lbl->setColorRole(ColorRole::Text);
-    row->addChild(lbl, 1.0);
-
-    if (!shortcut.isEmpty()) {
-      auto* sc = new Label();
-      sc->setText(shortcut);
-      sc->setFontSize(Tokens::Type::Caption);
-      sc->setColorRole(ColorRole::TextMuted);
-      row->addChild(sc, 0.0);
-    }
-
-    row->setOnClick([this, cb = std::move(onClick)]() {
-      cb();
-      m_win->hideOverlay();
-    });
-    pop->addChild(row, 0.0);
+  auto makeCheckItem = [this](const QString& label, const QString& shortcut, bool active, std::function<void()> onClick) -> ui::Child {
+    return ui::HStack()
+        .padding(T::Space::Xs + T::Space::Xxs, T::Space::Sm + T::Space::Xxs)
+        .spacing(T::Space::Sm + T::Space::Xxs)
+        .align(FlexAlign::Center)
+        .radius(T::Radius::Md)
+        .hover(ColorRole::Surface)
+        .onClick([this, cb = std::move(onClick)]() {
+          cb();
+          m_win->hideOverlay();
+        })
+        .children(
+            ui::HStack()
+                .fixedSize(T::Space::Lg, T::Space::Lg)
+                .align(FlexAlign::Center)
+                .justify(FlexJustify::Center)
+                .children(ui::When(active, []() {
+                  return ui::Icon(IconId::Check).iconSize(14.0).color(ColorRole::Text);
+                })),
+            ui::Text(label)
+                .font(T::Type::BodySm, active ? QFont::Medium : QFont::Normal)
+                .color(ColorRole::Text)
+                .grow(1.0),
+            ui::When(!shortcut.isEmpty(), [&shortcut]() {
+              return ui::Text(shortcut)
+                  .fontSize(T::Type::Caption)
+                  .color(ColorRole::TextMuted);
+            }));
   };
 
-  auto addSortOpt = [this, &addCheckItem](const QString& label, SortKey key, bool asc) {
-    addCheckItem(label, {}, m_sortKey == key && m_sortAsc == asc, [this, key, asc]() {
+  auto makeSortOpt = [this, &makeCheckItem](const QString& label, SortKey key, bool asc) -> ui::Child {
+    return makeCheckItem(label, {}, m_sortKey == key && m_sortAsc == asc, [this, key, asc]() {
       m_sortKey = key;
       m_sortAsc = asc;
       applyFilterAndSort();
@@ -496,49 +452,72 @@ void FilesApp::openViewOptionsPopover() {
     });
   };
 
-  addSortOpt(QStringLiteral("A–Z"), SortKey::Name, true);
-  addSortOpt(QStringLiteral("Z–A"), SortKey::Name, false);
-  addSortOpt(QStringLiteral("Last Modified"), SortKey::Modified, false);
-  addSortOpt(QStringLiteral("First Modified"), SortKey::Modified, true);
-  addSortOpt(QStringLiteral("Size"), SortKey::Size, false);
-  addSortOpt(QStringLiteral("Type"), SortKey::Type, true);
-
-  pop->addChild(new Divider(false), 0.0);
-
-  addCheckItem(QStringLiteral("Show Hidden Files"), QStringLiteral("Ctrl+H"), m_showHidden, [this]() { toggleHidden(); });
-  addCheckItem(QStringLiteral("Folders Before Files"), {}, m_foldersFirst, [this]() {
-    m_foldersFirst = !m_foldersFirst;
-    applyFilterAndSort();
-    savePreferences();
-  });
-
-  pop->addChild(new Divider(false), 0.0);
-
-  // Native ToggleGroup View Mode Switcher (Grid | List | Columns)
-  auto* viewToggle = new ToggleGroup();
-  viewToggle->setOptions({
-      {QStringLiteral("grid"), QStringLiteral("Grid"), IconId::Grid},
-      {QStringLiteral("list"), QStringLiteral("List"), IconId::ListView},
-      {QStringLiteral("cols"), QStringLiteral("Cols"), IconId::Columns3},
-  });
   const int curViewIdx = (m_viewMode == ViewMode::Grid) ? 0 : (m_viewMode == ViewMode::List ? 1 : 2);
-  viewToggle->setSelectedIndex(curViewIdx, true);
-  viewToggle->setOnChanged([this](const std::vector<int>& idxs) {
-    if (idxs.empty()) return;
-    const int sel = idxs.front();
-    setViewMode(sel == 0 ? ViewMode::Grid : (sel == 1 ? ViewMode::List : ViewMode::Columns));
-    m_win->hideOverlay();
-  });
-  pop->addChild(viewToggle, 0.0);
+  FlexItem* pop = ui::VStack()
+      .bg(ColorRole::PopoverBg, T::Radius::Card)
+      .padding(T::Space::Sm, T::Space::Sm)
+      .spacing(T::Space::Xs)
+      .fixedWidth(kPopW)
+      .children(
+          // Row 1: Icon Size (-) / (+) (stays open so you can step smoothly)
+          ui::HStack()
+              .padding(T::Space::Xs, T::Space::Sm + T::Space::Xxs)
+              .spacing(T::Space::Sm)
+              .align(FlexAlign::Center)
+              .children(
+                  ui::Text(QStringLiteral("Icon Size"))
+                      .fontSize(T::Type::BodySm)
+                      .color(ColorRole::Text)
+                      .grow(1.0),
+                  zoomOutBtn,
+                  zoomInBtn),
+          ui::Divider(false),
+          // Section: Sort
+          ui::HStack()
+              .padding(T::Space::Xs, T::Space::Sm + T::Space::Xxs)
+              .children(
+                  ui::Text(QStringLiteral("Sort"))
+                      .font(T::Type::Caption, QFont::DemiBold)
+                      .color(ColorRole::TextMuted)
+                      .grow(1.0)),
+          makeSortOpt(QStringLiteral("A–Z"), SortKey::Name, true),
+          makeSortOpt(QStringLiteral("Z–A"), SortKey::Name, false),
+          makeSortOpt(QStringLiteral("Last Modified"), SortKey::Modified, false),
+          makeSortOpt(QStringLiteral("First Modified"), SortKey::Modified, true),
+          makeSortOpt(QStringLiteral("Size"), SortKey::Size, false),
+          makeSortOpt(QStringLiteral("Type"), SortKey::Type, true),
+          ui::Divider(false),
+          makeCheckItem(QStringLiteral("Show Hidden Files"), QStringLiteral("Ctrl+H"), m_showHidden,
+                        [this]() { toggleHidden(); }),
+          makeCheckItem(QStringLiteral("Folders Before Files"), {}, m_foldersFirst, [this]() {
+            m_foldersFirst = !m_foldersFirst;
+            applyFilterAndSort();
+            savePreferences();
+          }),
+          ui::Divider(false),
+          // Native ToggleGroup View Mode Switcher (Grid | List | Columns)
+          ui::ToggleGroup()
+              .options({
+                  {QStringLiteral("grid"), QStringLiteral("Grid"), IconId::Grid},
+                  {QStringLiteral("list"), QStringLiteral("List"), IconId::ListView},
+                  {QStringLiteral("cols"), QStringLiteral("Cols"), IconId::Columns3},
+              })
+              .selectedIndex(curViewIdx, true)
+              .onChanged([this](const std::vector<int>& idxs) {
+                if (idxs.empty()) return;
+                const int sel = idxs.front();
+                setViewMode(sel == 0 ? ViewMode::Grid : (sel == 1 ? ViewMode::List : ViewMode::Columns));
+                m_win->hideOverlay();
+              }));
 
   pop->relayout(true);
   m_viewMenuBtn->setActive(true);
-  m_viewSplitPill->setBackground(ColorRole::Surface, Tokens::Radius::Lg);
-  const QPointF anchor = m_viewSplitPill->mapToScene(QPointF(m_viewSplitPill->width() - kPopW, m_viewSplitPill->height() + Tokens::Space::Xs + Tokens::Space::Xxs));
-  const QPointF clamped(std::clamp(anchor.x(), Tokens::Space::Md, std::max<qreal>(Tokens::Space::Md, m_win->width() - kPopW - Tokens::Space::Md)), anchor.y());
+  m_viewSplitPill->setBackground(ColorRole::Surface, T::Radius::Lg);
+  const QPointF anchor = m_viewSplitPill->mapToScene(QPointF(m_viewSplitPill->width() - kPopW, m_viewSplitPill->height() + T::Space::Xs + T::Space::Xxs));
+  const QPointF clamped(std::clamp(anchor.x(), T::Space::Md, std::max<qreal>(T::Space::Md, m_win->width() - kPopW - T::Space::Md)), anchor.y());
   m_win->showOverlay(pop, clamped, false, [this]() {
     if (m_viewMenuBtn) m_viewMenuBtn->setActive(false);
-    if (m_viewSplitPill) m_viewSplitPill->setBackground(ColorRole::Transparent, Tokens::Radius::Lg);
+    if (m_viewSplitPill) m_viewSplitPill->setBackground(ColorRole::Transparent, T::Radius::Lg);
   });
 }
 
