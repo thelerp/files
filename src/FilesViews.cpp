@@ -1,6 +1,7 @@
 // Recycled List/Grid/Miller Column virtual rows, view builders, icon/thumbnail
 // resolution, filtering/sorting, Miller column navigation, and view/zoom toggles.
 #include "FilesApp.hpp"
+#include "lerp/kit/UI.hpp"
 
 #include <QDir>
 #include <QFileInfo>
@@ -12,6 +13,7 @@
 #include <utility>
 
 using namespace lerp::kit;
+namespace T = lerp::kit::Tokens;
 
 namespace lerp::files {
 
@@ -19,82 +21,85 @@ namespace lerp::files {
 std::unique_ptr<VirtualRow> FilesApp::FileListRow::create(FilesApp* app, QQuickItem* parent) {
   auto r = std::make_unique<FileListRow>();
   r->app = app;
-  r->root = new FlexItem(FlexDirection::Row, parent);
-  r->root->setPadding(Tokens::Space::None, Tokens::Space::Md + Tokens::Space::Xxs);
-  r->root->setSpacing(Tokens::Space::None);
-  r->root->setAlign(FlexAlign::Center);
-  r->root->setRadius(Tokens::Radius::Md);
-  r->root->setOnClickEx([row = r.get()](Qt::KeyboardModifiers mods, Qt::MouseButton btn) {
-    if (row->boundIndex >= 0) row->app->onRowClicked(row->boundIndex, mods, btn);
-  });
-  r->root->setOnDoubleClick([row = r.get()]() {
-    if (row->boundIndex >= 0) row->app->activateRow(row->boundIndex);
-  });
-  r->root->setOnContextMenu([row = r.get()](QPointF pos) {
-    if (row->boundIndex >= 0) {
-      row->app->selectForContextMenu(row->boundIndex);
-      row->app->openItemMenu(row->boundIndex, pos);
-    }
-  });
-  r->root->setOnDragStart([row = r.get()]() {
-    return row->boundIndex >= 0 ? row->app->makeDragPayloadForRow(row->boundIndex) : DragPayload{};
-  });
-  r->root->setOnDragFinished([row = r.get()](Qt::DropAction act) {
-    if (act == Qt::MoveAction) row->app->reloadDir();
-  });
-  r->root->setOnDrop(
-      [row = r.get()](const QList<QUrl>& urls, Qt::DropAction act) {
-        if (row->boundIndex >= 0) row->app->handleDropOnRow(row->boundIndex, urls, act);
-      },
-      [row = r.get()](const QList<QUrl>& urls) {
-        return row->boundIndex >= 0 && row->app->canDropOnRow(row->boundIndex, urls);
-      });
-
-  // Column 1: Name (icon + filename)
-  auto* nameCell = new FlexItem(FlexDirection::Row);
-  nameCell->setPadding(Tokens::Space::None, Tokens::Space::Sm);
-  nameCell->setSpacing(Tokens::Space::Md);
-  nameCell->setAlign(FlexAlign::Center);
-
-  r->checkIc = new Icon();
-  r->checkIc->setIcon(IconId::CircleCheck);
-  r->checkIc->setSize(15.0);
-  r->checkIc->setVisibleInLayout(false);
-  nameCell->addChild(r->checkIc, 0.0);
+  FileListRow* row = r.get();
 
   r->iconImg = new ImageView();
   r->iconImg->setFit(ImageFit::Contain);
-  r->iconImg->setFixedSize(Tokens::ControlSize::Lg, Tokens::ControlSize::Lg);
-  nameCell->addChild(r->iconImg, 0.0);
+  r->iconImg->setFixedSize(T::ControlSize::Lg, T::ControlSize::Lg);
 
-  r->nameLbl = new Label();
-  r->nameLbl->setFontSize(Tokens::Type::BodySm);
-  r->nameLbl->setColorRole(ColorRole::Text);
-  r->nameLbl->setElide(TextElide::Right);
-  nameCell->addChild(r->nameLbl, 1.0);
-  r->root->addChild(nameCell, 1.0);
-
-  auto addMetaCell = [&r](qreal width, Label*& outLbl) {
-    auto* sp = new Spacer();
-    sp->setImplicitWidth(Tokens::Border::Hairline);
-    r->root->addChild(sp, 0.0);
-
-    auto* cell = new FlexItem(FlexDirection::Row);
-    cell->setFixedWidth(width);
-    cell->setPadding(Tokens::Space::None, Tokens::Space::Sm + Tokens::Space::Xxs);
-    cell->setAlign(FlexAlign::Center);
-    outLbl = new Label();
-    outLbl->setFontSize(Tokens::Type::BodySm);
-    outLbl->setColorRole(ColorRole::TextMuted);
-    outLbl->setTextAlign(TextAlign::Start);
-    outLbl->setElide(TextElide::Right);
-    cell->addChild(outLbl, 1.0);
-    r->root->addChild(cell, 0.0);
+  auto makeMetaCell = [](qreal width, Label*& outLbl) -> ui::Child {
+    return ui::HStack()
+        .fixedWidth(width)
+        .padding(T::Space::None, T::Space::Sm + T::Space::Xxs)
+        .align(FlexAlign::Center)
+        .children(
+            ui::Text()
+                .ref(outLbl)
+                .fontSize(T::Type::BodySm)
+                .color(ColorRole::TextMuted)
+                .align(TextAlign::Start)
+                .elide(TextElide::Right)
+                .grow(1.0));
   };
 
-  addMetaCell(kTypeColW, r->typeLbl);
-  addMetaCell(kSizeColW, r->sizeLbl);
-  addMetaCell(kModColW, r->modLbl);
+  ui::HStack(parent)
+      .ref(r->root)
+      .padding(T::Space::None, T::Space::Md + T::Space::Xxs)
+      .spacing(T::Space::None)
+      .align(FlexAlign::Center)
+      .radius(T::Radius::Md)
+      .also([row](FlexItem* f) {
+        f->setOnClickEx([row](Qt::KeyboardModifiers mods, Qt::MouseButton btn) {
+          if (row->boundIndex >= 0) row->app->onRowClicked(row->boundIndex, mods, btn);
+        });
+        f->setOnDoubleClick([row]() {
+          if (row->boundIndex >= 0) row->app->activateRow(row->boundIndex);
+        });
+        f->setOnContextMenu([row](QPointF pos) {
+          if (row->boundIndex >= 0) {
+            row->app->selectForContextMenu(row->boundIndex);
+            row->app->openItemMenu(row->boundIndex, pos);
+          }
+        });
+        f->setOnDragStart([row]() {
+          return row->boundIndex >= 0 ? row->app->makeDragPayloadForRow(row->boundIndex) : DragPayload{};
+        });
+        f->setOnDragFinished([row](Qt::DropAction act) {
+          if (act == Qt::MoveAction) row->app->reloadDir();
+        });
+        f->setOnDrop(
+            [row](const QList<QUrl>& urls, Qt::DropAction act) {
+              if (row->boundIndex >= 0) row->app->handleDropOnRow(row->boundIndex, urls, act);
+            },
+            [row](const QList<QUrl>& urls) {
+              return row->boundIndex >= 0 && row->app->canDropOnRow(row->boundIndex, urls);
+            });
+      })
+      .children(
+          // Column 1: Name (icon + filename)
+          ui::HStack()
+              .padding(T::Space::None, T::Space::Sm)
+              .spacing(T::Space::Md)
+              .align(FlexAlign::Center)
+              .grow(1.0)
+              .children(
+                  ui::Icon(IconId::CircleCheck)
+                      .ref(r->checkIc)
+                      .iconSize(15.0)
+                      .visible(false),
+                  r->iconImg,
+                  ui::Text()
+                      .ref(r->nameLbl)
+                      .fontSize(T::Type::BodySm)
+                      .color(ColorRole::Text)
+                      .elide(TextElide::Right)
+                      .grow(1.0)),
+          ui::Spacer(0.0).width(T::Border::Hairline),
+          makeMetaCell(kTypeColW, r->typeLbl),
+          ui::Spacer(0.0).width(T::Border::Hairline),
+          makeMetaCell(kSizeColW, r->sizeLbl),
+          ui::Spacer(0.0).width(T::Border::Hairline),
+          makeMetaCell(kModColW, r->modLbl));
   return r;
 }
 
@@ -148,53 +153,58 @@ void FilesApp::FileListRow::bind(int index) {
 std::unique_ptr<VirtualRow> FilesApp::FileGridTile::create(FilesApp* app, QQuickItem* parent) {
   auto r = std::make_unique<FileGridTile>();
   r->app = app;
-  r->root = new FlexItem(FlexDirection::Column, parent);
-  r->root->setClip(true);
-  r->root->setPadding(Tokens::Space::Sm, Tokens::Space::Xs);
-  r->root->setSpacing(Tokens::Space::Xs);
-  r->root->setAlign(FlexAlign::Center);
-  r->root->setJustify(FlexJustify::Start);
-  r->root->setRadius(Tokens::Radius::Lg);
-  r->root->setOnClickEx([row = r.get()](Qt::KeyboardModifiers mods, Qt::MouseButton btn) {
-    if (row->boundIndex >= 0) row->app->onRowClicked(row->boundIndex, mods, btn);
-  });
-  r->root->setOnDoubleClick([row = r.get()]() {
-    if (row->boundIndex >= 0) row->app->activateRow(row->boundIndex);
-  });
-  r->root->setOnContextMenu([row = r.get()](QPointF pos) {
-    if (row->boundIndex >= 0) {
-      row->app->selectForContextMenu(row->boundIndex);
-      row->app->openItemMenu(row->boundIndex, pos);
-    }
-  });
-  r->root->setOnDragStart([row = r.get()]() {
-    return row->boundIndex >= 0 ? row->app->makeDragPayloadForRow(row->boundIndex) : DragPayload{};
-  });
-  r->root->setOnDragFinished([row = r.get()](Qt::DropAction act) {
-    if (act == Qt::MoveAction) row->app->reloadDir();
-  });
-  r->root->setOnDrop(
-      [row = r.get()](const QList<QUrl>& urls, Qt::DropAction act) {
-        if (row->boundIndex >= 0) row->app->handleDropOnRow(row->boundIndex, urls, act);
-      },
-      [row = r.get()](const QList<QUrl>& urls) {
-        return row->boundIndex >= 0 && row->app->canDropOnRow(row->boundIndex, urls);
-      });
+  FileGridTile* row = r.get();
 
   r->iconImg = new ImageView();
   r->iconImg->setFit(ImageFit::Contain);
   r->iconImg->setFixedSize(64.0, 64.0);
-  r->root->addChild(r->iconImg, 0.0);
 
-  r->nameLbl = new Label();
-  r->nameLbl->setFontSize(Tokens::Type::Label);
-  r->nameLbl->setColorRole(ColorRole::Text);
-  r->nameLbl->setTextAlign(TextAlign::Center);
-  r->nameLbl->setWrap(true);
-  r->nameLbl->setMaxLines(3);
-  r->nameLbl->setElide(TextElide::None);
-  r->nameLbl->setFixedWidth(96.0);
-  r->root->addChild(r->nameLbl, 0.0);
+  ui::VStack(parent)
+      .ref(r->root)
+      .clip(true)
+      .padding(T::Space::Sm, T::Space::Xs)
+      .spacing(T::Space::Xs)
+      .align(FlexAlign::Center)
+      .justify(FlexJustify::Start)
+      .radius(T::Radius::Lg)
+      .also([row](FlexItem* f) {
+        f->setOnClickEx([row](Qt::KeyboardModifiers mods, Qt::MouseButton btn) {
+          if (row->boundIndex >= 0) row->app->onRowClicked(row->boundIndex, mods, btn);
+        });
+        f->setOnDoubleClick([row]() {
+          if (row->boundIndex >= 0) row->app->activateRow(row->boundIndex);
+        });
+        f->setOnContextMenu([row](QPointF pos) {
+          if (row->boundIndex >= 0) {
+            row->app->selectForContextMenu(row->boundIndex);
+            row->app->openItemMenu(row->boundIndex, pos);
+          }
+        });
+        f->setOnDragStart([row]() {
+          return row->boundIndex >= 0 ? row->app->makeDragPayloadForRow(row->boundIndex) : DragPayload{};
+        });
+        f->setOnDragFinished([row](Qt::DropAction act) {
+          if (act == Qt::MoveAction) row->app->reloadDir();
+        });
+        f->setOnDrop(
+            [row](const QList<QUrl>& urls, Qt::DropAction act) {
+              if (row->boundIndex >= 0) row->app->handleDropOnRow(row->boundIndex, urls, act);
+            },
+            [row](const QList<QUrl>& urls) {
+              return row->boundIndex >= 0 && row->app->canDropOnRow(row->boundIndex, urls);
+            });
+      })
+      .children(
+          r->iconImg,
+          ui::Text()
+              .ref(r->nameLbl)
+              .fontSize(T::Type::Label)
+              .color(ColorRole::Text)
+              .align(TextAlign::Center)
+              .wrap(true)
+              .maxLines(3)
+              .elide(TextElide::None)
+              .fixedWidth(96.0));
   return r;
 }
 
@@ -246,64 +256,68 @@ std::unique_ptr<VirtualRow> FilesApp::CompactDirRow::create(FilesApp* app, int s
   auto r = std::make_unique<CompactDirRow>();
   r->app = app;
   r->colSlot = slot;
-  r->root = new FlexItem(FlexDirection::Row, parent);
-  r->root->setPadding(Tokens::Space::None, Tokens::Space::Sm + Tokens::Space::Xxs);
-  r->root->setSpacing(Tokens::Space::Sm);
-  r->root->setAlign(FlexAlign::Center);
-  r->root->setRadius(Tokens::Radius::Md);
-  r->root->setOnClickEx([row = r.get()](Qt::KeyboardModifiers, Qt::MouseButton btn) {
-    if (row->boundIndex < 0) return;
-    if (btn == Qt::MiddleButton) {
-      if (const auto* ep = row->app->entryForCompactSlot(row->colSlot, row->boundIndex)) {
-        if (ep->isDir) row->app->openNewTab(ep->path, false);
-      }
-      return;
-    }
-    row->app->onCompactRowClicked(row->colSlot, row->boundIndex);
-  });
-  r->root->setOnDoubleClick([row = r.get()]() {
-    if (row->boundIndex >= 0) row->app->onCompactRowActivated(row->colSlot, row->boundIndex);
-  });
-  r->root->setOnDragStart([row = r.get()]() {
-    if (row->boundIndex < 0) return DragPayload{};
-    return row->app->makeDragPayloadForEntry(row->app->entryForCompactSlot(row->colSlot, row->boundIndex));
-  });
-  r->root->setOnDragFinished([row = r.get()](Qt::DropAction act) {
-    if (act == Qt::MoveAction) row->app->reloadDir();
-  });
-  r->root->setOnDrop(
-      [row = r.get()](const QList<QUrl>& urls, Qt::DropAction act) {
-        if (row->boundIndex < 0) return;
-        if (const auto* ep = row->app->entryForCompactSlot(row->colSlot, row->boundIndex); ep && ep->isDir) {
-          row->app->handleDroppedUrls(urls, ep->path, act);
-        }
-      },
-      [row = r.get()](const QList<QUrl>& urls) {
-        if (row->boundIndex < 0) return false;
-        const auto* ep = row->app->entryForCompactSlot(row->colSlot, row->boundIndex);
-        return ep && ep->isDir && row->app->canDropIntoDir(ep->path, urls);
-      });
-  r->root->setOnContextMenu([row = r.get()](QPointF pos) {
-    if (row->boundIndex < 0) return;
-    row->app->openCompactItemMenu(row->colSlot, row->boundIndex, pos);
-  });
+  CompactDirRow* row = r.get();
 
   r->iconImg = new ImageView();
   r->iconImg->setFit(ImageFit::Contain);
-  r->iconImg->setFixedSize(Tokens::ControlSize::Xs, Tokens::ControlSize::Xs);
-  r->root->addChild(r->iconImg, 0.0);
+  r->iconImg->setFixedSize(T::ControlSize::Xs, T::ControlSize::Xs);
 
-  r->nameLbl = new Label();
-  r->nameLbl->setFontSize(Tokens::Type::BodySm);
-  r->nameLbl->setColorRole(ColorRole::Text);
-  r->nameLbl->setElide(TextElide::Right);
-  r->root->addChild(r->nameLbl, 1.0);
-
-  r->chevIc = new Icon();
-  r->chevIc->setIcon(IconId::ChevR);
-  r->chevIc->setSize(12.0);
-  r->chevIc->setColorRole(ColorRole::TextMuted);
-  r->root->addChild(r->chevIc, 0.0);
+  ui::HStack(parent)
+      .ref(r->root)
+      .padding(T::Space::None, T::Space::Sm + T::Space::Xxs)
+      .spacing(T::Space::Sm)
+      .align(FlexAlign::Center)
+      .radius(T::Radius::Md)
+      .also([row](FlexItem* f) {
+        f->setOnClickEx([row](Qt::KeyboardModifiers, Qt::MouseButton btn) {
+          if (row->boundIndex < 0) return;
+          if (btn == Qt::MiddleButton) {
+            if (const auto* ep = row->app->entryForCompactSlot(row->colSlot, row->boundIndex)) {
+              if (ep->isDir) row->app->openNewTab(ep->path, false);
+            }
+            return;
+          }
+          row->app->onCompactRowClicked(row->colSlot, row->boundIndex);
+        });
+        f->setOnDoubleClick([row]() {
+          if (row->boundIndex >= 0) row->app->onCompactRowActivated(row->colSlot, row->boundIndex);
+        });
+        f->setOnDragStart([row]() {
+          if (row->boundIndex < 0) return DragPayload{};
+          return row->app->makeDragPayloadForEntry(row->app->entryForCompactSlot(row->colSlot, row->boundIndex));
+        });
+        f->setOnDragFinished([row](Qt::DropAction act) {
+          if (act == Qt::MoveAction) row->app->reloadDir();
+        });
+        f->setOnDrop(
+            [row](const QList<QUrl>& urls, Qt::DropAction act) {
+              if (row->boundIndex < 0) return;
+              if (const auto* ep = row->app->entryForCompactSlot(row->colSlot, row->boundIndex); ep && ep->isDir) {
+                row->app->handleDroppedUrls(urls, ep->path, act);
+              }
+            },
+            [row](const QList<QUrl>& urls) {
+              if (row->boundIndex < 0) return false;
+              const auto* ep = row->app->entryForCompactSlot(row->colSlot, row->boundIndex);
+              return ep && ep->isDir && row->app->canDropIntoDir(ep->path, urls);
+            });
+        f->setOnContextMenu([row](QPointF pos) {
+          if (row->boundIndex < 0) return;
+          row->app->openCompactItemMenu(row->colSlot, row->boundIndex, pos);
+        });
+      })
+      .children(
+          r->iconImg,
+          ui::Text()
+              .ref(r->nameLbl)
+              .fontSize(T::Type::BodySm)
+              .color(ColorRole::Text)
+              .elide(TextElide::Right)
+              .grow(1.0),
+          ui::Icon(IconId::ChevR)
+              .ref(r->chevIc)
+              .iconSize(12.0)
+              .color(ColorRole::TextMuted));
   return r;
 }
 
@@ -333,63 +347,68 @@ void FilesApp::CompactDirRow::bind(int index) {
 }
 
 void FilesApp::buildMainViews(FlexItem* mainCanvas) {
-  // List Column Headers (left-aligned labels + native vertical dividers)
-  m_listHeaderRow = new FlexItem(FlexDirection::Row);
-  m_listHeaderRow->setPadding(Tokens::Space::None, Tokens::Space::Md + Tokens::Space::Xxs);
-  m_listHeaderRow->setSpacing(Tokens::Space::None);
-  m_listHeaderRow->setAlign(FlexAlign::Center);
-  m_listHeaderRow->setFixedHeight(Tokens::ControlSize::Lg + Tokens::Space::Xxs);
-
-  auto makeHeaderCell = [this](const char* title, SortKey key, qreal width, qreal grow, bool withLeftDiv, Label*& outLbl) {
-    if (withLeftDiv) {
-      auto* div = new Divider(true);
-      div->setImplicitHeight(Tokens::Space::Lg);
-      div->setHeight(Tokens::Space::Lg);
-      m_listHeaderRow->addChild(div, 0.0);
-    }
-    auto* cell = new FlexItem(FlexDirection::Row);
-    cell->setPadding(Tokens::Space::None, withLeftDiv ? (Tokens::Space::Sm + Tokens::Space::Xxs) : Tokens::Space::Sm);
-    cell->setAlign(FlexAlign::Center);
-    cell->setFixedHeight(Tokens::ControlSize::Md);
-    cell->setRadius(Tokens::Radius::Sm);
-    cell->setHoverRole(ColorRole::Surface);
-    if (width > 0.0) cell->setFixedWidth(width);
-    cell->setOnClick([this, key]() { toggleSort(key); });
-
-    outLbl = new Label();
-    outLbl->setText(QString::fromUtf8(title));
-    outLbl->setFontSize(Tokens::Type::BodySm);
-    outLbl->setFontWeight(QFont::Medium);
-    outLbl->setColorRole(ColorRole::Text);
-    outLbl->setTextAlign(TextAlign::Start);
-    cell->addChild(outLbl, 1.0);
-    m_listHeaderRow->addChild(cell, grow);
+  auto makeHeaderCell = [this](const char* title, SortKey key, qreal width, qreal grow, bool withLeftDiv, Label*& outLbl) -> ui::Child {
+    FlexItem* cell = ui::HStack()
+        .padding(T::Space::None, withLeftDiv ? (T::Space::Sm + T::Space::Xxs) : T::Space::Sm)
+        .align(FlexAlign::Center)
+        .fixedHeight(T::ControlSize::Md)
+        .radius(T::Radius::Sm)
+        .hover(ColorRole::Surface)
+        .also([width](FlexItem* f) {
+          if (width > 0.0) f->setFixedWidth(width);
+        })
+        .onClick([this, key]() { toggleSort(key); })
+        .children(
+            ui::Text(QString::fromUtf8(title))
+                .ref(outLbl)
+                .font(T::Type::BodySm, QFont::Medium)
+                .color(ColorRole::Text)
+                .align(TextAlign::Start)
+                .grow(1.0));
+    return ui::Child(cell, grow);
   };
 
-  makeHeaderCell("Name", SortKey::Name, 0.0, 1.0, false, m_hdrNameLbl);
-  makeHeaderCell("Type", SortKey::Type, kTypeColW, 0.0, true, m_hdrTypeLbl);
-  makeHeaderCell("Size", SortKey::Size, kSizeColW, 0.0, true, m_hdrSizeLbl);
-  makeHeaderCell("Modified", SortKey::Modified, kModColW, 0.0, true, m_hdrModLbl);
-  mainCanvas->addChild(m_listHeaderRow, 0.0);
+  // List Column Headers (left-aligned labels + native vertical dividers)
+  mainCanvas->addChild(
+      ui::HStack()
+          .ref(m_listHeaderRow)
+          .padding(T::Space::None, T::Space::Md + T::Space::Xxs)
+          .spacing(T::Space::None)
+          .align(FlexAlign::Center)
+          .fixedHeight(T::ControlSize::Lg + T::Space::Xxs)
+          .children(
+              makeHeaderCell("Name", SortKey::Name, 0.0, 1.0, false, m_hdrNameLbl),
+              ui::Divider(true).height(T::Space::Lg),
+              makeHeaderCell("Type", SortKey::Type, kTypeColW, 0.0, true, m_hdrTypeLbl),
+              ui::Divider(true).height(T::Space::Lg),
+              makeHeaderCell("Size", SortKey::Size, kSizeColW, 0.0, true, m_hdrSizeLbl),
+              ui::Divider(true).height(T::Space::Lg),
+              makeHeaderCell("Modified", SortKey::Modified, kModColW, 0.0, true, m_hdrModLbl)),
+      0.0);
 
-  m_listHeaderSepWrap = new FlexItem(FlexDirection::Row);
-  m_listHeaderSepWrap->setPadding(Tokens::Space::None, Tokens::Space::Md + Tokens::Space::Xxs);
-  m_listHeaderSepWrap->addChild(new Divider(false), 1.0);
-  mainCanvas->addChild(m_listHeaderSepWrap, 0.0);
+  mainCanvas->addChild(
+      ui::HStack()
+          .ref(m_listHeaderSepWrap)
+          .padding(T::Space::None, T::Space::Md + T::Space::Xxs)
+          .children(ui::Divider(false).grow(1.0)),
+      0.0);
 
   // Native StatusPage Empty / Filtered State
-  m_emptyState = new StatusPage();
-  m_emptyState->setCompact(true);
-  m_emptyState->setIcon(IconId::Folder, ColorRole::TextMuted);
-  m_emptyState->setTitle(QStringLiteral("This Folder is Empty"));
-  m_emptyState->setVisible(false);
-  m_emptyState->setOnContextMenu([this](QPointF pos) { openCurrentFolderMenuAt(pos, false); });
-  mainCanvas->addChild(m_emptyState, 1.0);
+  mainCanvas->addChild(
+      ui::StatusPage(QStringLiteral("This Folder is Empty"))
+          .ref(m_emptyState)
+          .compact(true)
+          .icon(IconId::Folder, ColorRole::TextMuted)
+          .visible(false)
+          .also([this](StatusPage* sp) {
+            sp->setOnContextMenu([this](QPointF pos) { openCurrentFolderMenuAt(pos, false); });
+          }),
+      1.0);
 
   // Spacious 52px VirtualList
   m_listView = new VirtualList();
-  m_listView->setRowHeight(Tokens::ControlSize::RowSpacious);
-  m_listView->setSpacing(Tokens::Space::Xxs);
+  m_listView->setRowHeight(T::ControlSize::RowSpacious);
+  m_listView->setSpacing(T::Space::Xxs);
   m_listView->setRowFactory([this](QQuickItem* p) { return FileListRow::create(this, p); });
   m_listView->setOnBackgroundClick([this]() { clearSelection(); });
   m_listView->setOnBackgroundContextMenu([this](QPointF pos) { openCurrentFolderMenuAt(pos, false); });
@@ -399,8 +418,8 @@ void FilesApp::buildMainViews(FlexItem* mainCanvas) {
   m_gridView = new VirtualGrid();
   const auto initGrid = gridMetricsForZoom(m_zoom);
   m_gridView->setCellSize(initGrid.cellW, initGrid.cellH);
-  m_gridView->setSpacing(Tokens::Space::Sm);
-  m_gridView->setPadding(Tokens::Space::Md);
+  m_gridView->setSpacing(T::Space::Sm);
+  m_gridView->setPadding(T::Space::Md);
   m_gridView->setCellFactory([this](QQuickItem* p) { return FileGridTile::create(this, p); });
   m_gridView->setOnBackgroundClick([this]() { clearSelection(); });
   m_gridView->setOnBackgroundContextMenu([this](QPointF pos) { openCurrentFolderMenuAt(pos, false); });
@@ -408,18 +427,24 @@ void FilesApp::buildMainViews(FlexItem* mainCanvas) {
   mainCanvas->addChild(m_gridView, 1.0);
 
   // Miller Columns View (Parent | Current | Selected Subfolder)
-  m_columnsWrap = new FlexItem(FlexDirection::Row);
-  m_columnsWrap->setVisibleInLayout(false);
   for (int i = 0; i < 3; ++i) {
-    if (i > 0) m_columnsWrap->addChild(new Divider(true), 0.0);
     auto* col = new VirtualList();
-    col->setRowHeight(Tokens::ControlSize::RowDefault);
-    col->setSpacing(Tokens::Space::Xxs);
+    col->setRowHeight(T::ControlSize::RowDefault);
+    col->setSpacing(T::Space::Xxs);
     col->setRowFactory([this, i](QQuickItem* p) { return CompactDirRow::create(this, i, p); });
-    m_columnsWrap->addChild(col, 1.0);
     m_millerCols[i] = col;
   }
-  mainCanvas->addChild(m_columnsWrap, 1.0);
+  mainCanvas->addChild(
+      ui::HStack()
+          .ref(m_columnsWrap)
+          .visible(false)
+          .children(
+              ui::Child(m_millerCols[0], 1.0),
+              ui::Divider(true),
+              ui::Child(m_millerCols[1], 1.0),
+              ui::Divider(true),
+              ui::Child(m_millerCols[2], 1.0)),
+      1.0);
 }
 
 QImage FilesApp::resolveEntryIcon(const lerp::files::FileEntry& e, int dim) {
@@ -716,7 +741,7 @@ void FilesApp::updateViewportVisibility() {
 void FilesApp::commitFilteredIndices(std::vector<int> filtered) {
   m_filtered = std::move(filtered);
 
-  auto sortTxt = [this](const char* base, SortKey k) {
+  auto sortTxt = [this](const char* base, SortKey k) -> QString {
     if (m_sortKey != k) return QString::fromUtf8(base);
     return (m_sortAsc ? QStringLiteral("↑ ") : QStringLiteral("↓ ")) + QString::fromUtf8(base);
   };
