@@ -29,6 +29,7 @@
 #include <sys/sysmacros.h>
 #include <thread>
 #include <unistd.h>
+#include <vector>
 
 namespace {
   using namespace std::chrono_literals;
@@ -580,10 +581,103 @@ namespace {
     TEST_CHECK(session.snapshot().entries.empty());
   }
 
+  void testSilentMonitorRescans(Pump& pump) {
+    Fixture fixture;
+    fixture.write("seed.txt", "one");
+
+    DirectorySession session;
+    session.open(fixture.location());
+    ready(pump, session);
+    pump.until([&session] { return !session.snapshot().metadataLoading; });
+    const auto initialGen = session.snapshot().generation;
+
+    bool sawLoading = false;
+    bool sawMetadataLoading = false;
+    int generationChanges = 0;
+    auto lastGen = initialGen;
+    session.setChangedCallback([&] {
+      const auto& snap = session.snapshot();
+      if (snap.status == DirectoryStatus::Loading) {
+        sawLoading = true;
+      }
+      if (snap.metadataLoading) {
+        sawMetadataLoading = true;
+      }
+      if (snap.generation != lastGen) {
+        lastGen = snap.generation;
+        ++generationChanges;
+      }
+    });
+
+    // Adding a file on a monitored folder must update silently without flashing Loading or clearing metadata.
+    fixture.write("added.txt", "hello");
+    pump.until([&] { return hasEntry(session, "added.txt"); });
+    TEST_CHECK(!sawLoading && !sawMetadataLoading);
+    TEST_CHECK(generationChanges == 1);
+    TEST_CHECK(session.snapshot().metadata.access.read == true);
+    session.setChangedCallback({});
+
+    // In-place edits on a monitored catalogue folder must still refresh cached facts without flashing Loading.
+    Fixture catalogueFixture;
+    catalogueFixture.write("seed.txt", "one");
+    for (int i = 0; i < 520; ++i) {
+      catalogueFixture.write(std::format("item-{:04}.txt", i), "x");
+    }
+    DirectorySession catalogue;
+    catalogue.setCatalogueEnabled(true);
+    catalogue.open(catalogueFixture.location());
+    ready(pump, catalogue);
+    pump.until([&catalogue] { return !catalogue.snapshot().metadataLoading; });
+    TEST_CHECK(catalogue.snapshot().entries.isCatalogue());
+    std::size_t seedIndex = 0;
+    for (std::size_t i = 0; i < catalogue.snapshot().entries.size(); ++i) {
+      if (catalogue.snapshot().entries.brief(i).name == "seed.txt") {
+        seedIndex = i;
+        break;
+      }
+    }
+    // An unchanged silent scan must resume even the first metadata request before anything is cached.
+    const auto id = catalogue.snapshot().entries.brief(seedIndex).id;
+    catalogue.requestMetadata(seedIndex, id);
+    catalogue.revalidate(true);
+    pump.until([&] { return entry(catalogue, "seed.txt").size == 3; });
+
+    bool catalogueSawLoading = false;
+    catalogue.setChangedCallback([&] {
+      if (catalogue.snapshot().status == DirectoryStatus::Loading) {
+        catalogueSawLoading = true;
+      }
+    });
+    catalogueFixture.write("seed.txt", "updated-content");
+    pump.until([&] { return entry(catalogue, "seed.txt").size == 15; });
+    TEST_CHECK(!catalogueSawLoading);
+    catalogue.setChangedCallback({});
+
+    for (const auto permissions : {fs::perms::owner_read, fs::perms::owner_all}) {
+      fs::permissions(catalogueFixture.path / "seed.txt", permissions);
+      pump.until([&] { return catalogue.snapshot().metadataLoading; });
+      TEST_CHECK(!catalogue.snapshot().entries.known(seedIndex));
+      pump.until([&] { return !catalogue.snapshot().metadataLoading; });
+      catalogue.requestMetadata(seedIndex, id, luciole::EntryDetails::Permissions);
+      pump.until([&] { return catalogue.snapshot().entries.known(seedIndex) != nullptr; });
+      TEST_CHECK(
+          catalogue.snapshot().entries.known(seedIndex)->details.mode == static_cast<std::uint32_t>(permissions)
+      );
+    }
+  }
+
   void testLateAdditionNotifications(Pump& pump, bool catalogue) {
     Fixture fixture;
     Fixture incoming;
+    int scans = 0;
     DirectorySession session;
+    DirectorySession::ProbePolicy policy;
+    // The native listing classifies the folder on each completed scan, including identical results.
+    policy.networkCheck = [&](const std::string&) {
+      ++scans;
+      return false;
+    };
+    session.setProbePolicy(std::move(policy));
     session.setCatalogueEnabled(catalogue);
     session.open(fixture.location());
     ready(pump, session);
@@ -629,24 +723,32 @@ namespace {
     block(true);
     session.refresh();
     ready(pump, session);
-    const auto notify = [&](std::string_view name, GFileMonitorEvent event, const char* other = nullptr) {
+    const auto notify = [&](std::string_view name, GFileMonitorEvent event, bool expectPublish,
+                            const char* other = nullptr) {
       const auto file = luciole::gioFile(Location::fromPath((fixture.path / name).native()));
       const auto target =
           other ? luciole::gioFile(Location::fromPath((fixture.path / other).native())) : luciole::GioPtr<GFile>{};
       const auto generation = session.snapshot().generation;
+      const auto before = scans;
       block(false);
       g_file_monitor_emit_event(capture.monitor.get(), file.get(), target.get(), event);
       block(true);
-      pump.until([&] {
-        return session.snapshot().generation > generation && session.snapshot().status == DirectoryStatus::Ready;
-      });
+      session.setUpdatesDeferred(false);
+      if (expectPublish) {
+        pump.until([&] {
+          return session.snapshot().generation > generation && session.snapshot().status == DirectoryStatus::Ready;
+        });
+      } else {
+        pump.until([&] { return scans > before; });
+        TEST_CHECK(session.snapshot().generation == generation && session.snapshot().status == DirectoryStatus::Ready);
+      }
     };
 
     fs::create_directory(fixture.path / "created");
     session.refresh();
     ready(pump, session);
     const auto created = entry(session, "created").id;
-    notify("created", G_FILE_MONITOR_EVENT_CREATED);
+    notify("created", G_FILE_MONITOR_EVENT_CREATED, false);
     TEST_CHECK(entry(session, "created").id == created);
 
     fs::create_directory(incoming.path / "moved");
@@ -654,12 +756,21 @@ namespace {
     session.refresh();
     ready(pump, session);
     const auto moved = entry(session, "moved").id;
-    notify("moved", G_FILE_MONITOR_EVENT_MOVED_IN);
+    notify("moved", G_FILE_MONITOR_EVENT_MOVED_IN, false);
     TEST_CHECK(entry(session, "moved").id == moved);
     fs::create_directory(incoming.path / "replacement");
     fs::rename(incoming.path / "replacement", fixture.path / "moved");
-    notify("moved", G_FILE_MONITOR_EVENT_MOVED_IN);
+    notify("moved", G_FILE_MONITOR_EVENT_MOVED_IN, true);
     TEST_CHECK(entry(session, "moved").id != moved);
+
+    // A file that came and went without changing the listing leaves no trace on a later addition of the same name.
+    notify("transient", G_FILE_MONITOR_EVENT_DELETED, false);
+    fs::create_directory(fixture.path / "transient");
+    session.refresh();
+    ready(pump, session);
+    const auto transient = entry(session, "transient").id;
+    notify("transient", G_FILE_MONITOR_EVENT_CREATED, false);
+    TEST_CHECK(entry(session, "transient").id == transient);
 
     fixture.write("unannounced");
     session.refresh();
@@ -667,9 +778,20 @@ namespace {
     const auto unannounced = entry(session, "unannounced").id;
     fixture.write("replacement", "new contents");
     fs::rename(fixture.path / "replacement", fixture.path / "unannounced");
-    notify("replacement", G_FILE_MONITOR_EVENT_RENAMED, "unannounced");
+    notify("replacement", G_FILE_MONITOR_EVENT_RENAMED, true, "unannounced");
     TEST_CHECK(entry(session, "unannounced").id != unannounced);
     TEST_CHECK(entry(session, "unannounced").size == 12);
+
+    if (!catalogue) {
+      // A deferred duplicate event can interrupt the first content-type read.
+      fixture.write("picture", std::string("\x89PNG\r\n\x1a\n", 8) + std::string(64, '\0'));
+      session.refresh();
+      pump.until([&] { return session.snapshot().contentTypesPending; });
+      session.setUpdatesDeferred(true);
+      notify("picture", G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT, false);
+      ready(pump, session);
+      TEST_CHECK(entry(session, "picture").contentType == "image/png");
+    }
   }
 
   void testErrorsAndEmpty(Pump& pump) {
@@ -804,6 +926,7 @@ namespace {
           && !session.snapshot().metadata.filesystem.freeBytes.has_value()
           && unknown(session.snapshot().metadata.access)
           && unknown(entry(session, "plain").access)) {
+        TEST_CHECK(session.snapshot().metadata.filesystem.readOnly == false);
         invalidated = true;
       }
     });
@@ -1194,6 +1317,323 @@ namespace {
     TEST_CHECK(session.snapshot().status == DirectoryStatus::Cancelled && pending.metadataPending);
   }
 
+  void testMediaFacts(Pump& pump) {
+    Fixture fixture;
+    fixture.write("song.mp3", "audio");
+    fixture.write("notes.txt", "text");
+    std::atomic<int> probes = 0;
+    DirectorySession session(
+        0, {}, {}, [&probes](const std::string& path, const std::string&, const luciole::CancelToken&) {
+          ++probes;
+          if (path.ends_with(".mp3")) {
+            return luciole::EntryMedia{.durationMicros = 12'000'000U, .bitsPerSecond = 128'000U};
+          }
+          return luciole::EntryMedia{};
+        }
+    );
+    session.open(fixture.location());
+    ready(pump, session);
+    const auto initial = session.snapshot().entries;
+    TEST_CHECK(!initial.isCatalogue() && initial.size() == 2);
+    const auto indexOf = [](const luciole::DirectoryEntries& entries, const std::string& name) {
+      for (std::size_t i = 0; i < entries.size(); ++i) {
+        if (entries.brief(i).name == name) {
+          return i;
+        }
+      }
+      throw std::runtime_error("missing entry");
+    };
+    const auto song = indexOf(initial, "song.mp3"), notes = indexOf(initial, "notes.txt");
+    // A visible media column requests the Media bit; the probed facts publish through an overlay.
+    pump.until([&] {
+      session.requestMetadata(song, initial.brief(song).id, luciole::EntryDetails::Media);
+      const auto* known = session.snapshot().entries.known(song);
+      return known && (known->queriedDetails & luciole::EntryDetails::Media) != 0;
+    });
+    const auto* facts = session.snapshot().entries.known(song);
+    TEST_CHECK(facts->media && facts->media->durationMicros == 12'000'000U && facts->media->bitsPerSecond == 128'000U);
+    TEST_CHECK(probes.load() == 1);
+    // A non-media file answers as a completed unknown without invoking the probe.
+    pump.until([&] {
+      session.requestMetadata(notes, initial.brief(notes).id, luciole::EntryDetails::Media);
+      const auto* known = session.snapshot().entries.known(notes);
+      return known && (known->queriedDetails & luciole::EntryDetails::Media) != 0;
+    });
+    TEST_CHECK(!session.snapshot().entries.known(notes)->media);
+    TEST_CHECK(probes.load() == 1);
+    // Changing the file retires its retained facts; the next request probes again.
+    fixture.write("song.mp3", "longer audio data");
+    session.refresh();
+    ready(pump, session);
+    const auto rescanned = session.snapshot().entries;
+    const auto rescannedSong = indexOf(rescanned, "song.mp3");
+    pump.until([&] {
+      session.requestMetadata(rescannedSong, rescanned.brief(rescannedSong).id, luciole::EntryDetails::Media);
+      const auto* known = session.snapshot().entries.known(rescannedSong);
+      return known && known->media && known->media->durationMicros == 12'000'000U;
+    });
+    TEST_CHECK(probes.load() == 2);
+    // A catalogue listing reuses the retained fact without probing again. Small folders stay eager by design,
+    // so the catalogue phase needs more than 512 names.
+    for (int i = 0; i < 600; ++i) {
+      fixture.write(std::format("pad{}", i));
+    }
+    session.setCatalogueEnabled(true);
+    session.refresh();
+    pump.until([&] { return session.snapshot().entries.isCatalogue(); });
+    const auto listed = session.snapshot().entries;
+    const auto listedSong = indexOf(listed, "song.mp3");
+    pump.until([&] {
+      session.requestMetadata(listedSong, listed.brief(listedSong).id, luciole::EntryDetails::Media);
+      const auto* known = session.snapshot().entries.known(listedSong);
+      return known && (known->queriedDetails & luciole::EntryDetails::Media) != 0;
+    });
+    TEST_CHECK(session.snapshot().entries.known(listedSong)->media->bitsPerSecond == 128'000U);
+    TEST_CHECK(probes.load() == 2);
+    // Search results reuse the listing's facts; the rest answers Unknown.
+    luciole::DirectorySnapshot search;
+    search.location = fixture.location();
+    search.status = DirectoryStatus::Ready;
+    auto searchSong = *session.snapshot().entries.known(listedSong);
+    searchSong.media = nullptr;
+    searchSong.queriedDetails = 0;
+    luciole::DirectoryEntry deep;
+    deep.place = luciole::EntryPlace(luciole::Location::fromPath((fixture.path / "sub" / "deep.mp4").native()));
+    deep.name = "deep.mp4";
+    deep.type = luciole::FileType::Regular;
+    search.entries = std::vector<luciole::DirectoryEntry>{searchSong, deep};
+    const auto projected = session.withSearchMedia(search);
+    const auto projectedSong = indexOf(projected.entries, "song.mp3");
+    const auto projectedDeep = indexOf(projected.entries, "deep.mp4");
+    TEST_CHECK(projected.entries.known(projectedSong)->media->durationMicros == 12'000'000U);
+    TEST_CHECK((projected.entries.known(projectedSong)->queriedDetails & luciole::EntryDetails::Media) != 0);
+    TEST_CHECK(!projected.entries.known(projectedDeep)->media);
+    TEST_CHECK((projected.entries.known(projectedDeep)->queriedDetails & luciole::EntryDetails::Media) != 0);
+  }
+
+  // Refresh retries empty probes but retains successful facts until the file changes.
+  void testMediaFactsLifecycle(Pump& pump, std::string_view part) {
+    Fixture fixture;
+    fixture.write("song.mp3", "audio");
+    std::atomic<int> probes = 0;
+    DirectorySession session(0, {}, {}, [&, part](const std::string&, const std::string&, const luciole::CancelToken&) {
+      const auto attempt = ++probes;
+      if (part == "retry" && attempt == 1) {
+        return luciole::EntryMedia{};
+      }
+      return luciole::EntryMedia{.track = static_cast<std::uint64_t>(attempt)};
+    });
+    const auto song = [&session] -> const luciole::DirectoryEntry* {
+      const auto& entries = session.snapshot().entries;
+      for (std::size_t i = 0; i < entries.size(); ++i) {
+        if (entries.brief(i).name == "song.mp3") {
+          session.requestMetadata(i, entries.brief(i).id, luciole::EntryDetails::Media);
+          return entries.known(i);
+        }
+      }
+      return nullptr;
+    };
+    const auto resolved = [&](std::uint64_t track) {
+      pump.until([&] {
+        const auto* entry = song();
+        return entry && entry->media && entry->media->track == track;
+      });
+    };
+    session.open(fixture.location());
+    ready(pump, session);
+    if (part == "retry") {
+      pump.until([&] {
+        const auto* entry = song();
+        return entry && (entry->queriedDetails & luciole::EntryDetails::Media) != 0;
+      });
+      TEST_CHECK(!song()->media && probes.load() == 1);
+      session.refresh();
+      ready(pump, session);
+      resolved(2);
+      TEST_CHECK(probes.load() == 2);
+      return;
+    }
+    resolved(1);
+    if (part == "rescan") {
+      // A changed listing publishes unchanged files with their facts, so a media sort never collapses.
+      bool lost = false;
+      session.setChangedCallback([&] {
+        const auto& entries = session.snapshot().entries;
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+          lost = lost || (entries.brief(i).name == "song.mp3" && !entries[i].media);
+        }
+      });
+      fixture.write("other.txt");
+      pump.until([&] { return session.snapshot().entries.size() == 2; });
+      session.setChangedCallback({});
+      TEST_CHECK(!lost && probes.load() == 1);
+    } else if (part == "stop") {
+      // Stop ends the pipeline; a later refresh starts it again.
+      session.cancel();
+      fixture.write("song.mp3", "longer audio");
+      session.refresh();
+      ready(pump, session);
+      resolved(2);
+    } else {
+      // A catalogue re-queries facts in place; new contents retire the old answer.
+      for (int i = 0; i < 600; ++i) {
+        fixture.write(std::format("pad{}", i));
+      }
+      session.setCatalogueEnabled(true);
+      session.refresh();
+      pump.until([&] { return session.snapshot().entries.isCatalogue(); });
+      resolved(1);
+      fixture.write("song.mp3", "longer audio");
+      resolved(2);
+    }
+  }
+
+  void testPendingMediaReplacement(Pump& pump) {
+    Fixture fixture;
+    fixture.write("song.mp3");
+    fixture.write("picture", "plain words\n");
+    std::atomic<bool> started = false, release = false;
+    DirectorySession session(0, {}, {}, [&](const std::string& path, const std::string&, const luciole::CancelToken&) {
+      if (path.ends_with("song.mp3")) {
+        started = true;
+        release.wait(false);
+        return luciole::EntryMedia{.track = 1};
+      }
+      return luciole::EntryMedia{.width = 64};
+    });
+    session.open(fixture.location());
+    ready(pump, session);
+    TEST_CHECK(entry(session, "picture").contentType == "text/plain");
+    const auto request = [&] {
+      const auto& entries = session.snapshot().entries;
+      for (std::size_t i = 0; i < entries.size(); ++i) {
+        session.requestMetadata(i, entries.brief(i).id, luciole::EntryDetails::Media);
+      }
+    };
+    request();
+    pump.until([&] { return started.load(); });
+    // Replace the non-media row while its batch is waiting for the song.
+    fixture.write("picture", std::string("\x89PNG\r\n\x1a\n", 8) + std::string(64, '\0'));
+    session.refresh();
+    ready(pump, session);
+    TEST_CHECK(entry(session, "picture").contentType == "image/png");
+    release = true;
+    release.notify_one();
+    pump.until([&] { return entry(session, "song.mp3").media != nullptr; });
+    request();
+    pump.until([&] { return entry(session, "picture").media != nullptr; });
+    TEST_CHECK(entry(session, "picture").media->width == 64);
+  }
+
+  void testMediaFactsUnderChurn(Pump& pump) {
+    Fixture fixture;
+    fixture.write("song.mp3", "audio");
+    fixture.write("notes.txt", "text");
+    std::atomic<int> probes = 0;
+    DirectorySession session(
+        0, {}, {}, [&probes](const std::string& path, const std::string&, const luciole::CancelToken&) {
+          ++probes;
+          if (path.ends_with(".mp3")) {
+            return luciole::EntryMedia{.durationMicros = 12'000'000U, .bitsPerSecond = 128'000U};
+          }
+          return luciole::EntryMedia{};
+        }
+    );
+    session.open(fixture.location());
+    ready(pump, session);
+    // Sustained monitor events keep dirty true while rescans replace the listing; media facts must still resolve.
+    std::atomic<bool> storming = true;
+    std::thread storm([&] {
+      for (int tick = 0; tick < 250 && storming.load(); ++tick) {
+        fixture.write(std::format("churn{}", tick % 6));
+        std::this_thread::sleep_for(10ms);
+      }
+      storming.store(false);
+    });
+    const auto resolve = [&](const std::string& name) -> std::optional<std::size_t> {
+      const auto& entries = session.snapshot().entries;
+      for (std::size_t i = 0; i < entries.size(); ++i) {
+        if (entries.brief(i).name == name) {
+          return i;
+        }
+      }
+      return std::nullopt;
+    };
+    pump.until([&] {
+      for (const auto* const name : {"song.mp3", "notes.txt"}) {
+        if (const auto index = resolve(name)) {
+          session.requestMetadata(*index, session.snapshot().entries.brief(*index).id, luciole::EntryDetails::Media);
+        }
+      }
+      const auto song = resolve("song.mp3");
+      const auto notes = resolve("notes.txt");
+      const auto* songEntry = song ? session.snapshot().entries.known(*song) : nullptr;
+      const auto* notesEntry = notes ? session.snapshot().entries.known(*notes) : nullptr;
+      return songEntry
+          && notesEntry
+          && (songEntry->queriedDetails & luciole::EntryDetails::Media) != 0
+          && (notesEntry->queriedDetails & luciole::EntryDetails::Media) != 0;
+    });
+    storming.store(false);
+    storm.join();
+    TEST_CHECK(probes.load() >= 1);
+    const auto song = resolve("song.mp3");
+    const auto* songEntry = session.snapshot().entries.known(*song);
+    TEST_CHECK(songEntry->media && songEntry->media->durationMicros == 12'000'000U);
+  }
+
+  void testMediaPublicationCoalescing(Pump& pump) {
+    Fixture fixture;
+    constexpr int files = 80;
+    for (int i = 0; i < files; ++i) {
+      fixture.write(std::format("track{}.mp3", i), "audio");
+    }
+    DirectorySession session(0, {}, {}, [](const std::string&, const std::string&, const luciole::CancelToken&) {
+      return luciole::EntryMedia{.durationMicros = 5'000'000U, .bitsPerSecond = 128'000U};
+    });
+    session.open(fixture.location());
+    ready(pump, session);
+    int publications = 0;
+    int lastResolved = 0;
+    session.setChangedCallback([&] {
+      int resolved = 0;
+      const auto& entries = session.snapshot().entries;
+      for (std::size_t i = 0; i < entries.size(); ++i) {
+        const auto* known = entries.known(i);
+        if (known && (known->queriedDetails & luciole::EntryDetails::Media) != 0) {
+          ++resolved;
+        }
+      }
+      if (resolved != lastResolved) {
+        lastResolved = resolved;
+        ++publications;
+      }
+    });
+    const auto entries = session.snapshot().entries;
+    std::vector<std::size_t> indexes;
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+      if (entries.brief(i).name.ends_with(".mp3")) {
+        indexes.push_back(i);
+      }
+    }
+    TEST_CHECK(indexes.size() == files);
+    for (const auto index : indexes) {
+      const auto id = session.snapshot().entries.brief(index).id;
+      session.requestMetadata(index, id, luciole::EntryDetails::Media);
+    }
+    pump.until([&] {
+      return std::ranges::all_of(indexes, [&](std::size_t index) {
+        const auto* known = session.snapshot().entries.known(index);
+        return known && (known->queriedDetails & luciole::EntryDetails::Media) != 0;
+      });
+    });
+    TEST_CHECK(publications >= 1);
+    TEST_CHECK(publications < files / 8);
+    const auto* known = session.snapshot().entries.known(indexes.front());
+    TEST_CHECK(known && known->media && known->media->durationMicros == 5'000'000U);
+    session.setChangedCallback({});
+  }
+
   void testCatalogueContinuity() {
     Fixture fixture;
     for (int i = 0; i < 600; ++i) {
@@ -1301,6 +1741,38 @@ namespace {
     // The link pass sets the target kind and the target's icon together.
     pump.until([&] { return !linksToDirectory(session, "folder-link"); });
     TEST_CHECK(*entry(session, "folder-link").icon == *entry(session, "file").icon);
+  }
+
+  // A link pass that answers after a newer one started must not restore the target kinds it read earlier.
+  void testLateLinkPassIsDropped(Pump& pump) {
+    Fixture fixture;
+    // The target lies outside the listed folder, so its creation triggers no rescan.
+    Fixture external;
+    const auto target = external.path / "folder";
+    fs::create_directory_symlink(target, fixture.path / "folder-link");
+    struct Gate {
+      std::atomic<int> started = 0;
+      std::atomic<bool> open = false;
+    };
+    const auto gate = std::make_shared<Gate>();
+    DirectorySession session(0, {}, [gate](const std::string& path) {
+      const bool directory = luciole::linksToDirectory(path);
+      if (++gate->started == 1) {
+        gate->open.wait(false);
+      }
+      return directory;
+    });
+    session.open(fixture.location());
+    ready(pump, session);
+    pump.until([&] { return gate->started == 1; });
+    fs::create_directory(target);
+    session.recheckLinks();
+    pump.until([&] { return linksToDirectory(session, "folder-link"); });
+    gate->open = true;
+    gate->open.notify_all();
+    const auto settled = std::chrono::steady_clock::now() + 80ms;
+    pump.until([&] { return std::chrono::steady_clock::now() >= settled; });
+    TEST_CHECK(linksToDirectory(session, "folder-link"));
   }
 
   void testNetworkFilesystem() {
@@ -1746,14 +2218,30 @@ namespace {
 
     // Creating the symlink's target directory outside this folder leaves the listing unchanged, yet silent
     // revalidation must recheck link targets and update linksToDirectory.
+    const auto writeIcon = [&] {
+      std::ofstream file(targetDir / ".directory");
+      file << "[Desktop Entry]\nIcon=folder-cloud\n";
+      TEST_CHECK(file.good());
+    };
     fs::create_directory(targetDir);
+    writeIcon();
     session.revalidate();
     pump.until([&] { return linksToDirectory(session, "link"); });
 
+    // A mounted drive can make the target reachable without any change in this folder: the mount-change path
+    // rechecks the links and updates both their target kind and icon.
+    fs::remove_all(targetDir);
+    session.recheckLinks();
+    pump.until([&] { return !linksToDirectory(session, "link") && iconName(session, "link") == "inode-symlink"; });
+    fs::create_directory(targetDir);
+    writeIcon();
+    session.recheckLinks();
+    pump.until([&] { return linksToDirectory(session, "link") && iconName(session, "link") == "folder-cloud"; });
+
     // Removing the target directory must flip it back to dangling on the next silent revalidation.
-    fs::remove(targetDir);
+    fs::remove_all(targetDir);
     session.revalidate();
-    pump.until([&] { return !linksToDirectory(session, "link"); });
+    pump.until([&] { return !linksToDirectory(session, "link") && iconName(session, "link") == "inode-symlink"; });
   }
 
   void testGvfsProviderUnstampedFallback(Pump& pump) {
@@ -1935,21 +2423,209 @@ namespace {
     TEST_CHECK(session.snapshot().generation == stableGen);
   }
 
+  void testUnpolledReadRecovery(Pump& pump, bool monitored) {
+    Fixture fixture;
+    fixture.write("item.txt");
+    int attempts = 0;
+    int failures = 1;
+    DirectorySession session;
+    DirectorySession::ProbePolicy policy;
+    policy.skipLocalMonitor = !monitored;
+    policy.backgroundScanErrorOverride = [&] -> std::optional<luciole::FileError> {
+      ++attempts;
+      if (failures > 0) {
+        --failures;
+        return luciole::FileError{luciole::FileErrorKind::Unavailable, "temporary read failure"};
+      }
+      return std::nullopt;
+    };
+    session.setProbePolicy(std::move(policy));
+    session.open(fixture.location());
+    ready(pump, session);
+    TEST_CHECK(session.monitored() == monitored);
+
+    // Without a monitor, only the retry can pick up this change.
+    if (!monitored) {
+      fixture.write("added.txt");
+    }
+    session.revalidate();
+    pump.until([&] { return attempts == 1; });
+    TEST_CHECK(session.snapshot().status == DirectoryStatus::Ready && hasEntry(session, "item.txt"));
+    pump.until([&] { return attempts == 2; });
+    TEST_CHECK(session.snapshot().status == DirectoryStatus::Ready && hasEntry(session, "item.txt"));
+    if (!monitored) {
+      TEST_CHECK(hasEntry(session, "added.txt"));
+    }
+
+    failures = 2;
+    session.revalidate();
+    pump.until([&] { return session.snapshot().status == DirectoryStatus::Error; });
+    TEST_CHECK(attempts == 4 && session.snapshot().error->kind == luciole::FileErrorKind::Unavailable);
+  }
+
+  void testAutomountRecoveryAndVisibilityRemount(Pump& pump) {
+    Fixture fixture;
+    fixture.write("seed.txt", "abc");
+
+    auto mounted = std::make_shared<std::atomic<bool>>(true);
+    auto device = std::make_shared<std::atomic<std::uint64_t>>(100);
+    int probes = 0;
+
+    const DirectorySession::ProbePolicy policy{
+        .networkCheck = [](const std::string&) { return true; },
+        .minInterval = 20ms,
+        .maxInterval = 40ms,
+        .skipLocalMonitor = true,
+        .forceStaticStamp = true,
+        .forceAutomount = true,
+        .automountMountedCheck = [mounted] { return mounted->load(); },
+        .probeDeviceOverride = [device] -> std::optional<std::uint64_t> { return device->load(); },
+        .onProbe = [&probes] { ++probes; },
+    };
+
+    DirectorySession first;
+    first.setProbePolicy(policy);
+    first.open(fixture.location());
+    ready(pump, first);
+    TEST_CHECK(first.automount() && !first.monitored());
+    TEST_CHECK(first.folderIdentity() && first.folderIdentity()->device == 100);
+
+    // First mounted probe clears the visibility-return remount flag.
+    first.setPollingActive(true);
+    pump.until([&] { return probes >= 1; });
+
+    // Remounting with the same device and stamp must still refresh the listing.
+    mounted->store(false);
+    const int beforeUnmounted = probes;
+    pump.until([&] { return probes >= beforeUnmounted + 2; });
+    fixture.write("remounted-same-dev.txt", "same");
+    mounted->store(true);
+    pump.until([&] { return hasEntry(first, "remounted-same-dev.txt"); });
+
+    // Returning to a hidden tab attempts one silent remount.
+    first.setPollingActive(false);
+    mounted->store(false);
+    fixture.write("arrived-while-hidden.txt", "hidden");
+    first.setPollingActive(true);
+    pump.until([&] { return hasEntry(first, "arrived-while-hidden.txt"); });
+
+    const auto stableGen = first.snapshot().generation;
+    const int afterRemountProbes = probes;
+    pump.until([&] { return probes >= afterRemountProbes + 2; });
+    TEST_CHECK(first.snapshot().generation == stableGen);
+
+    // A changed device must refresh both panes sharing the same probe.
+    mounted->store(true);
+    DirectorySession second;
+    second.setProbePolicy(policy);
+    second.open(fixture.location());
+    ready(pump, second);
+    second.setPollingActive(true);
+    TEST_CHECK(second.folderIdentity() && second.folderIdentity()->device == 100);
+
+    fixture.write("new-device.txt", "dev200");
+    device->store(200);
+    pump.until([&] {
+      return hasEntry(first, "new-device.txt")
+          && hasEntry(second, "new-device.txt")
+          && first.folderIdentity()
+          && first.folderIdentity()->device == 200
+          && second.folderIdentity()
+          && second.folderIdentity()->device == 200;
+    });
+
+    // Hiding one subscriber leaves the remaining visible subscriber polling.
+    first.setPollingActive(false);
+    fixture.write("second-still-live.txt", "ok");
+    device->store(201);
+    pump.until([&] { return hasEntry(second, "second-still-live.txt"); });
+    TEST_CHECK(!hasEntry(first, "second-still-live.txt"));
+  }
+
+  void testAutomountPatchAndRetry(Pump& pump) {
+    Fixture fixture;
+    fixture.write("target.txt", "one");
+
+    auto mounted = std::make_shared<std::atomic<bool>>(true);
+    std::vector<std::chrono::steady_clock::time_point> attempts;
+    int failures = 0;
+    std::size_t deferOnFailure = 0;
+    bool failUnsupported = false;
+    int probes = 0;
+
+    DirectorySession session;
+    session.setProbePolicy({
+        .networkCheck = [](const std::string&) { return true; },
+        .minInterval = 20ms,
+        .maxInterval = 40ms,
+        .skipLocalMonitor = true,
+        .forceAutomount = true,
+        .automountMountedCheck = [mounted] { return mounted->load(); },
+        .backgroundScanErrorOverride = [&] -> std::optional<luciole::FileError> {
+          if (failUnsupported) {
+            return luciole::FileError{luciole::FileErrorKind::Unsupported, "tree limit reached"};
+          }
+          if (failures > 0) {
+            --failures;
+            attempts.push_back(std::chrono::steady_clock::now());
+            if (attempts.size() == deferOnFailure) {
+              session.setUpdatesDeferred(true);
+            }
+            return luciole::FileError{luciole::FileErrorKind::Unavailable, "transient network stall"};
+          }
+          return std::nullopt;
+        },
+        .onProbe = [&probes] { ++probes; },
+    });
+    session.open(fixture.location());
+    ready(pump, session);
+    session.setPollingActive(true);
+    pump.until([&] { return probes >= 1; });
+
+    // A child refresh that finds an unmounted folder must resume polling.
+    mounted->store(false);
+    session.revalidateChildren({"target.txt"}, true);
+    const int probesDuringUnmountedPatch = probes;
+    pump.until([&] { return probes >= probesDuringUnmountedPatch + 2; });
+    fixture.write("target.txt", "updated-content");
+    fixture.write("after-patch.txt", "ok");
+    mounted->store(true);
+    pump.until([&] { return hasEntry(session, "after-patch.txt") && entry(session, "target.txt").size == 15; });
+
+    // Successful stat probes between failed reads must not reset the retry delay.
+    failures = 3;
+    fixture.write("after-transient.txt", "recovered");
+    pump.until([&] { return !attempts.empty(); });
+    TEST_CHECK(session.snapshot().status == DirectoryStatus::Ready && !session.snapshot().error);
+    TEST_CHECK(hasEntry(session, "after-patch.txt"));
+    pump.until([&] { return hasEntry(session, "after-transient.txt"); });
+
+    TEST_CHECK(attempts.size() == 3);
+    TEST_CHECK(attempts[2] - attempts[1] >= 100ms); // Second retry waits three 40 ms intervals.
+
+    // A retry that fails while updates are deferred keeps the listing and runs again once they resume.
+    attempts.clear();
+    deferOnFailure = 2;
+    failures = 2;
+    fixture.write("after-deferral.txt", "recovered");
+    pump.until([&] { return attempts.size() == 2; });
+    TEST_CHECK(session.snapshot().status == DirectoryStatus::Ready && hasEntry(session, "after-transient.txt"));
+    session.setUpdatesDeferred(false);
+    pump.until([&] { return hasEntry(session, "after-deferral.txt"); });
+
+    failUnsupported = true;
+    fixture.write("triggers-unsupported.txt", "limit");
+    pump.until([&] { return session.snapshot().status == DirectoryStatus::Error; });
+    TEST_CHECK(session.snapshot().error && session.snapshot().error->kind == luciole::FileErrorKind::Unsupported);
+  }
+
   // Rapid writes to one file in a large directory (> 512 entries) must patch the changed row in place
   // without running a full directory rescan in either eager or catalogue mode.
   void testLargeDirectorySingleFileEditPatchesInPlace(Pump& pump) {
     Fixture fixture;
-    const int dirfd = ::open(fixture.path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    TEST_CHECK(dirfd >= 0);
     for (int i = 0; i < 640; ++i) {
-      const auto name = std::format("recording-{:04d}.mp4", i);
-      const int fd = ::openat(dirfd, name.c_str(), O_CREAT | O_WRONLY | O_CLOEXEC, 0644);
-      TEST_CHECK(fd >= 0);
-      const char payload[] = "mp4";
-      TEST_CHECK(::write(fd, payload, 3) == 3);
-      ::close(fd);
+      fixture.write(std::format("recording-{:04d}.mp4", i), "mp4");
     }
-    ::close(dirfd);
     fs::create_symlink(fixture.path / "recording-0001.mp4", fixture.path / "link.mp4");
 
     // Eager mode: a full rescan would re-run resolveLinks() and increment linkChecks past 1.
@@ -2039,17 +2715,9 @@ namespace {
   // Multiple staggered writers in a large directory must not starve in-place updates by pushing out the timer.
   void testLargeDirectoryConcurrentWritesDoNotStarve(Pump& pump) {
     Fixture fixture;
-    const int dirfd = ::open(fixture.path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    TEST_CHECK(dirfd >= 0);
     for (int i = 0; i < 640; ++i) {
-      const auto name = std::format("recording-{:04d}.mp4", i);
-      const int fd = ::openat(dirfd, name.c_str(), O_CREAT | O_WRONLY | O_CLOEXEC, 0644);
-      TEST_CHECK(fd >= 0);
-      const char payload[] = "mp4";
-      TEST_CHECK(::write(fd, payload, 3) == 3);
-      ::close(fd);
+      fixture.write(std::format("recording-{:04d}.mp4", i), "mp4");
     }
-    ::close(dirfd);
     fs::create_symlink(fixture.path / "recording-0003.mp4", fixture.path / "link.mp4");
 
     std::atomic<int> linkChecks{0};
@@ -2131,6 +2799,7 @@ int main() {
     testSearchSnapshotOwnership(pump);
     testGenerationAndLifetime(pump);
     testChangesDuringLoading(pump);
+    testSilentMonitorRescans(pump);
     testLateAdditionNotifications(pump, true);
     testLateAdditionNotifications(pump, false);
     testErrorsAndEmpty(pump);
@@ -2149,12 +2818,24 @@ int main() {
     testGvfsProviderUnstampedFallback(pump);
     testUnstampedLargeDirectoryDeletion(pump);
     testProviderStaticStampReconciliation(pump);
+    testUnpolledReadRecovery(pump, true);
+    testUnpolledReadRecovery(pump, false);
+    testAutomountRecoveryAndVisibilityRemount(pump);
+    testAutomountPatchAndRetry(pump);
     testSlowLinkTarget(pump);
+    testLateLinkPassIsDropped(pump);
     testDeferredSniffing(pump);
     testBrowseCatalogue(pump);
     testCatalogueContinuity();
     testLargeDirectorySingleFileEditPatchesInPlace(pump);
     testLargeDirectoryConcurrentWritesDoNotStarve(pump);
+    testMediaFacts(pump);
+    for (const auto* part : {"rescan", "retry", "stop", "edit"}) {
+      testMediaFactsLifecycle(pump, part);
+    }
+    testPendingMediaReplacement(pump);
+    testMediaFactsUnderChurn(pump);
+    testMediaPublicationCoalescing(pump);
     std::println("directory session checks passed");
     return 0;
   } catch (const std::exception& error) {

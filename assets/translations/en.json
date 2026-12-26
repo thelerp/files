@@ -139,6 +139,7 @@
       "stop": "Stop Loading"
     },
     "open": {
+      "already-in-folder": "The containing folder is already open.",
       "containing-folder": "Show in Containing Folder",
       "link-target": "Show Link Target",
       "with": "Open With…"
@@ -396,7 +397,8 @@
     },
     "icon": {
       "folder": "Folder",
-      "link": "Link"
+      "link": "Link",
+      "review-link": "Link (review)"
     },
     "input": {
       "folder-replaced": "The archive folder moved or was replaced.",
@@ -415,6 +417,12 @@
       "cyclic": "Archive has a cyclic link chain.",
       "escapes-folder": "Archive link escapes the extraction folder.",
       "escapes-via-link": "Archive link escapes through another link.",
+      "next": "Next Link",
+      "position": "Link {index} of {total}",
+      "restore": "Restore Links",
+      "review-hint": "These links may point outside the extracted folder or form a loop. Restore them only if you trust the archive. Skipping them still extracts the other files.",
+      "review-title": "Review Symbolic Links",
+      "skip": "Skip Links",
       "too-deep": "Archive link is too deep."
     },
     "password": {
@@ -580,41 +588,63 @@
   },
   "common": {
     "accessed": "Accessed",
+    "album": "Album",
+    "artist": "Artist",
+    "aspect-ratio": "Aspect Ratio",
+    "audio-codec": "Audio Codec",
     "back": "Back",
+    "bit-rate": "Bit Rate",
     "cancel": "Cancel",
     "cancelled": "Cancelled",
     "cancelled-message": "Cancelled.",
     "close": "Close",
+    "color-space": "Color Space",
+    "copy": "Copy",
     "copy-report": "Copy Report",
     "create": "Create",
     "created": "Created",
     "creating": "Creating…",
+    "cut": "Cut",
+    "date-photographed": "Date Photographed",
     "details": "Details",
+    "dimensions": "Dimensions",
+    "duration": "Duration",
     "failed": "Failed",
     "file-system": "File System",
     "forward": "Forward",
+    "frame-rate": "Frame Rate",
+    "genre": "Genre",
     "group": "Group",
+    "height": "Height",
     "items": "Items",
     "location": "Location",
     "modified": "Modified",
     "name": "Name",
     "open": "Open",
+    "orientation": "Orientation",
     "owner": "Owner",
+    "paste": "Paste",
     "permissions": "Permissions",
+    "pixel-format": "Pixel Format",
     "properties": "Properties",
     "reading-metadata": "Reading item metadata…",
     "redo": "Redo",
+    "release-year": "Release Year",
     "rename": "Rename",
     "renaming": "Renaming…",
     "replace": "Replace",
     "saving": "Saving…",
+    "select-all": "Select All",
     "settings": "Settings",
     "size": "Size",
     "skipped": "Skipped",
+    "track": "Track",
     "type": "Type",
     "undo": "Undo",
     "unknown": "Unknown",
-    "unknown-error": "Unknown error."
+    "unknown-error": "Unknown error.",
+    "video-codec": "Video Codec",
+    "width": "Width"
   },
   "create": {
     "dialog": {
@@ -967,6 +997,7 @@
       "paused": "Paused",
       "preparing": "Preparing…",
       "publishing-output": "Publishing output…",
+      "queued": "Queued",
       "reading-archive": "Reading archive…",
       "undoing-creation": "Undoing creation…",
       "writing-device": "Writing to device…"
@@ -1974,6 +2005,10 @@
       "hint": "Expand folders in place in List view",
       "label": "Expandable Folders"
     },
+    "file-tooltips": {
+      "hint": "Name, type, size and modified date when hovering files in the views",
+      "label": "File Tooltips"
+    },
     "folder-icon": {
       "change-failed": "Could not change the folder icon. Try again.",
       "image-unaddressable": "Could not address the image file.",
@@ -2255,6 +2290,10 @@
     "tab-bar": {
       "hint": "Even with a single tab",
       "label": "Always Show Tab Bar"
+    },
+    "tabs-per-pane": {
+      "hint": "Give each pane its own tabs. Turn off to split individual tabs.",
+      "label": "Tabs per Pane"
     },
     "terminal-command": {
       "hint": "For example: foot or kitty. Leave empty to use $TERMINAL, then automatic discovery.",
@@ -3151,6 +3190,9 @@
   },
   "view": {
     "column": {
+      "group-audio": "Audio",
+      "group-image": "Image",
+      "group-video": "Video",
       "resize-tooltip": "Resize column; Left/Right adjusts, Home resets"
     },
     "error": {

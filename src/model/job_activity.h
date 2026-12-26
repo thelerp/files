@@ -22,6 +22,7 @@ namespace luciole {
     std::string progressText, statusRight, detailLeft, detailRight, currentItem;
     bool progressPending = false; // Show an empty track while measuring source size.
     bool writingToDevice = false; // Removable-media writeback, which the row tints apart from ordinary work.
+    bool queued = false;          // Not started yet, so it has no progress to know.
     bool finished = false, canCancel = false, canRetry = false, canReview = false;
     // True while the job offers pause (native transfers), and while it is currently parked.
     bool canPause = false, paused = false;
@@ -39,7 +40,7 @@ namespace luciole {
     float sum = 0.0F;
     int running = 0;
     for (const auto& item : activities) {
-      if (item.finished) {
+      if (item.finished || item.queued) {
         continue;
       }
       if (!item.progress) {
