@@ -634,10 +634,6 @@ void FilesApp::buildUi() {
                       .leadingIcon(IconId::Search)
                       .controlHeight(T::ControlSize::Md)
                       .visible(false)
-                      .also([](TextField* tf) {
-                        tf->setRadius(T::Radius::Pill);
-                        tf->setCornerCurve(CornerCurve::Circular);
-                      })
                       .onTextChanged([this](const QString& q) {
                         m_filterQuery = q.trimmed();
                         startRecursiveSearchIfNeeded(m_filterQuery);
